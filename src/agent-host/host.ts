@@ -7587,6 +7587,7 @@ export class AgentHost {
         next.credentialId !== oldServer.credentialId ||
         next.jumpServerId !== oldServer.jumpServerId ||
         next.proxyJump !== oldServer.proxyJump ||
+        Boolean(next.agentForward) !== Boolean(oldServer.agentForward) ||
         hostKeyChanged
       ) {
         invalidated.push(oldServer.id)

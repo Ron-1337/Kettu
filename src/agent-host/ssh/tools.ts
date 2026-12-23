@@ -23,6 +23,7 @@ import {
   normalizeSshForwardRemoteHost,
   normalizeSshText,
   resolveSshTargets,
+  serverHasAgentForward,
   serverSignInMode,
   sshServerDisplayName,
   validateSshCommand,
@@ -43,7 +44,6 @@ import type {
   SshAccessEntry,
   SshAccessOutcome,
   SshAlertEntry,
-  SshEntryTarget,
   SshExecEntry,
   SshExecNodeOutcome,
   SshExecOutcome,
@@ -63,7 +63,7 @@ import {
 } from './client-pool'
 import { gateFor, type AccessTier } from '../permission-gates'
 import { evaluateSshExecPolicy, SshLeaseManager, type SshSessionMode } from './policy'
-import { ambiguousSshTargets } from './targets'
+import { ambiguousSshTargets, formatEndpoint, toEntryTargets } from './targets'
 import {
   parseRemoteListeningPortsOutput,
   REMOTE_PORT_PROBE_COMMAND,
@@ -539,6 +539,7 @@ function formatListedServer(item: {
   groups: readonly string[]
   tier: string
   note: string
+  agentForward: boolean
   fingerprintVerified: boolean
   activeLease: { leaseId: string; level: string; expiresAt: number | null } | null
 }): string {
@@ -546,6 +547,7 @@ function formatListedServer(item: {
   if (item.name !== item.alias) parts.push(`name=${JSON.stringify(item.name)}`)
   parts.push(`tier=${item.tier}`)
   if (item.groups.length > 0) parts.push(`groups=${item.groups.join(',')}`)
+  if (item.agentForward) parts.push('agentForward=on')
   parts.push(`fingerprint=${item.fingerprintVerified ? 'verified' : 'unverified'}`)
   if (item.activeLease) {
     const expiry =
@@ -679,28 +681,6 @@ function failed(message: string, data?: Record<string, unknown>): CallToolResult
 
 function turnedOff(): CallToolResult {
   return failed('Managed SSH servers are currently disabled on this host.')
-}
-
-function formatEndpoint(server: ManagedSshServer): string {
-  return `${server.username}@${server.host}:${server.port}`
-}
-
-function toEntryTargets(
-  servers: readonly ManagedSshServer[],
-  allServers: readonly ManagedSshServer[],
-): SshEntryTarget[] {
-  const byId = new Map(allServers.map((s) => [s.id, s]))
-  return servers.map((s) => {
-    const jumpAlias = s.jumpServerId ? byId.get(s.jumpServerId)?.alias : s.proxyJump
-    return {
-      id: s.id,
-      alias: s.alias,
-      ...(s.name ? { name: s.name } : {}),
-      endpoint: formatEndpoint(s),
-      tier: s.tier,
-      ...(jumpAlias ? { jumpAlias } : {}),
-    }
-  })
 }
 
 function deviceLabel(device?: FromDevice, fallbackHost = 'This computer'): string {
@@ -1079,6 +1059,7 @@ export class SshTools {
         note: s.note,
         username: s.username,
         port: s.port,
+        agentForward: serverHasAgentForward(s),
         fingerprintVerified:
           Boolean(s.hostKey) ||
           (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),
@@ -1208,6 +1189,7 @@ export class SshTools {
           ...(server.name ? { name: server.name } : {}),
           endpoint: formatEndpoint(server),
           production: server.tier === 'production',
+          ...(serverHasAgentForward(server) ? { agentForward: true } : {}),
           current: current ?? 'none',
           level,
           reason,
@@ -2154,6 +2136,7 @@ export class SshTools {
           timeoutSec: options.timeoutSec,
           signal: options.signal,
           surviveTurnEnd: options.surviveTurnEnd,
+          allowAgentForward: true,
           signIn: this.deps.signIn?.(options.sessionId),
         }),
       )

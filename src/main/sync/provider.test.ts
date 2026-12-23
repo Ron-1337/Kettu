@@ -663,7 +663,7 @@ describe('sync provider whitelist & sanitization', () => {
       expect(applied.enabled).toBe(false)
     }
 
-    // 2. SSH bookmark keeps connection metadata & credentialId while stripping privateKey/password
+    // 2. SSH bookmark keeps connection metadata & credentialId while stripping privateKey/password/agentForward
     const exportedSsh = optedIn.optional['ssh-bookmark:ssh-1']
     expect(exportedSsh).toEqual({
       kind: 'ssh_bookmark',
@@ -677,6 +677,23 @@ describe('sync provider whitelist & sanitization', () => {
       note: 'Main API host',
       credentialId: 'cred-local-1',
     })
+    // Local-only opt-in SSH agent forwarding is never synced to another computer.
+    const exportedAgentFwd = sanitizeSshBookmark({
+      id: 'ssh-cfg-1',
+      alias: 'cfg-box',
+      host: '10.0.0.11',
+      port: 22,
+      username: 'ops',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      agentForward: true,
+      updatedAt: 1,
+    })
+    expect(exportedAgentFwd).not.toBeNull()
+    expect('agentForward' in (exportedAgentFwd as object)).toBe(false)
 
     // 3. Model Provider 仅保留端点/模型/价格与非敏感头，绝不含 API Key / Gateway Key
     const exportedProvider = optedIn.optional['model-provider:deepseek']

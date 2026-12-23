@@ -17,6 +17,7 @@ import {
   isValidSshUsername,
   normalizeSshServerName,
   rollbackCreatedSshLogin,
+  serverHasAgentForward,
   serverSignInMode,
   sshServerDisplayName,
   type ManagedSshServer,
@@ -173,8 +174,12 @@ function SshEditDialogBody({
   const [jumpServerId, setJumpServerId] = useState(server.jumpServerId ?? '')
   const [group, setGroup] = useState(server.groups[0] ?? '')
   const [production, setProduction] = useState(server.tier === 'production')
+  const [agentForward, setAgentForward] = useState(serverHasAgentForward(server))
   const nonDefault = Boolean(
-    server.jumpServerId || server.groups[0] || server.tier === 'production',
+    server.jumpServerId ||
+    server.groups[0] ||
+    server.tier === 'production' ||
+    serverHasAgentForward(server),
   )
   const [moreOpen, setMoreOpen] = useState(nonDefault)
   const [saving, setSaving] = useState(false)
@@ -250,6 +255,7 @@ function SshEditDialogBody({
   }
 
   const change = loginChange()
+  const agentForwardSupported = fromConfig && login.method === 'ssh_config' && !login.savedId
   const canSave =
     !saving && addressOk && !duplicate && (!nameTaken || nameKept) && change !== 'invalid'
 
@@ -273,6 +279,7 @@ function SshEditDialogBody({
         groups: group ? [group, ...server.groups.slice(1).filter((g) => g !== group)] : [],
         tier: production ? 'production' : 'standard',
         jumpServerId: jumpServerId || null,
+        agentForward: toConfig ? agentForward : false,
         note: server.note,
         ...(toConfig
           ? { signIn: 'ssh_config' as const, credentialId: null }
@@ -570,6 +577,9 @@ function SshEditDialogBody({
             onGroupChange={setGroup}
             production={production}
             onProductionChange={setProduction}
+            agentForward={agentForward}
+            agentForwardSupported={agentForwardSupported}
+            onAgentForwardChange={setAgentForward}
             disabled={saving}
           >
             <div className="ss-field">

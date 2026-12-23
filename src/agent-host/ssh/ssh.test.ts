@@ -25,9 +25,11 @@ import { evaluateSshExecPolicy } from './policy'
 import {
   SSH_EXEC,
   SSH_FORWARD_PORT,
+  SSH_LIST_PORTS,
   SSH_LIST_SERVERS,
   SSH_READ_FILE,
   SSH_REQUEST_ACCESS,
+  SSH_TOOLS,
   SshTools,
   type BotSshAnswer,
   type BotSshAskDraft,
@@ -2726,4 +2728,233 @@ describe('SshClientPool in-flight handshake cancellation', () => {
       tools.disconnectAll()
     }
   }, 20_000)
+
+  it('surfaces agentForward on list and all approval cards only for opted-in ssh_config servers and never allows agents to request it', async () => {
+    // 1. No MCP tool schema exposes an agentForward parameter for an agent to request or toggle.
+    for (const tool of SSH_TOOLS) {
+      const props = (tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {}
+      expect(
+        Object.keys(props).some(
+          (k) =>
+            /agent|forward/i.test(k) &&
+            k !== 'remoteHost' &&
+            k !== 'remotePort' &&
+            k !== 'localPort' &&
+            k !== 'forwardId',
+        ),
+      ).toBe(false)
+      expect('agentForward' in props).toBe(false)
+      expect('forwardAgent' in props).toBe(false)
+    }
+
+    const cfgOn: ManagedSshServer = {
+      id: 'srv-cfg-on',
+      alias: 'cfg-on',
+      host: '10.0.5.1',
+      port: 22,
+      username: 'ops',
+      groups: [],
+      tier: 'production',
+      note: '',
+      signIn: 'ssh_config',
+      source: 'ssh_config',
+      agentForward: true,
+      updatedAt: 1,
+    }
+    const credWithFlag: ManagedSshServer = {
+      id: 'srv-cred-flag',
+      alias: 'cred-flag',
+      host: '10.0.5.2',
+      port: 22,
+      username: 'ops',
+      groups: [],
+      tier: 'production',
+      note: '',
+      signIn: 'credential',
+      source: 'manual',
+      agentForward: true,
+      updatedAt: 1,
+    }
+    const vault: SshVaultSnapshot = {
+      enabled: true,
+      servers: [cfgOn, credWithFlag],
+      credentials: [],
+      plainTextSecrets: false,
+    }
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+
+    const accessDrafts: { targets: Array<{ id: string; agentForward?: boolean }> }[] = []
+    const execDrafts: SshExecAskDraft[] = []
+    const botDrafts: Omit<BotSshAskDraft, 'botId' | 'botName'>[] = []
+
+    const tools = new SshTools({
+      hostName: () => 'Test Host',
+      vault: () => vault,
+      secrets: () => secrets,
+      sessionMode: (sid) => ({
+        mode: 'ask',
+        tier: 'ask',
+        unattended: false,
+        agentName: sid === 'sess-bot' ? 'DevBot' : 'Claude Code',
+      }),
+      askAccess: (_sid, draft) => {
+        accessDrafts.push(draft)
+        return { entryId: 'e-access', answer: Promise.resolve({ decision: 'deny' as const }) }
+      },
+      settleAccess: () => {},
+      askExec: (_sid, draft) => {
+        execDrafts.push(draft)
+        return { entryId: 'e-exec', answer: Promise.resolve({ decision: 'deny' as const }) }
+      },
+      recordExecDirect: () => 'exec-direct',
+      updateExec: () => {},
+      askRollout: () => Promise.resolve({ decision: 'stop' }),
+      recordAlert: () => {},
+      audit: () => {},
+      botGrants: (sid) =>
+        sid === 'sess-bot' ? { botName: 'DevBot', servers: [], canExec: true } : null,
+      askBotAccess: (_sid, draft) => {
+        botDrafts.push(draft)
+        return {
+          entryId: 'e-bot',
+          answer: Promise.resolve({ decision: 'decline' as const } satisfies BotSshAnswer),
+        }
+      },
+      grantBotAccess: async () => {},
+    })
+
+    try {
+      vi.spyOn(tools.pool, 'isServerHostTrusted').mockResolvedValue(true)
+
+      // 2. ssh_list_servers marks only ssh_config servers with agentForward=on.
+      const listRes = await tools.call(SSH_LIST_SERVERS, {}, { sessionId: 'sess-u' } as never)
+      const listText = (listRes.content[0] as { text: string }).text
+      expect(listText).toContain('cfg-on')
+      expect(listText).toContain('agentForward=on')
+      const listed = (
+        listRes.structuredContent as { servers: Array<{ alias: string; agentForward: boolean }> }
+      ).servers
+      expect(listed.find((s) => s.alias === cfgOn.alias)?.agentForward).toBe(true)
+      expect(listed.find((s) => s.alias === credWithFlag.alias)?.agentForward).toBe(false)
+
+      // 3. ssh_request_access approval card shows agentForward only for cfgOn.
+      await tools.call(
+        SSH_REQUEST_ACCESS,
+        { servers: [cfgOn.alias, credWithFlag.alias], level: 'read', reason: 'inspect' },
+        { sessionId: 'sess-u' } as never,
+      )
+      expect(accessDrafts).toHaveLength(1)
+      expect(accessDrafts[0]!.targets.find((t) => t.id === cfgOn.id)?.agentForward).toBe(true)
+      expect(
+        accessDrafts[0]!.targets.find((t) => t.id === credWithFlag.id)?.agentForward,
+      ).toBeUndefined()
+
+      // 4. ssh_exec approval card shows agentForward only for cfgOn.
+      tools.leases.grant({
+        sessionId: 'sess-u',
+        agentName: 'Claude Code',
+        servers: [cfgOn, credWithFlag],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Host',
+      })
+      await tools.call(
+        SSH_EXEC,
+        { servers: [cfgOn.alias, credWithFlag.alias], command: 'whoami' },
+        { sessionId: 'sess-u' } as never,
+      )
+      expect(execDrafts).toHaveLength(1)
+      expect(execDrafts[0]!.targets.find((t) => t.id === cfgOn.id)?.agentForward).toBe(true)
+      expect(
+        execDrafts[0]!.targets.find((t) => t.id === credWithFlag.id)?.agentForward,
+      ).toBeUndefined()
+
+      // 5. Bot SSH access approval card shows agentForward for cfgOn and omits it for credWithFlag.
+      await tools.call(
+        SSH_REQUEST_ACCESS,
+        { servers: [cfgOn.alias], level: 'exec', reason: 'run diagnostics' },
+        { sessionId: 'sess-bot' } as never,
+      )
+      await tools.call(
+        SSH_REQUEST_ACCESS,
+        { servers: [credWithFlag.alias], level: 'exec', reason: 'run diagnostics' },
+        { sessionId: 'sess-bot' } as never,
+      )
+      expect(botDrafts).toHaveLength(2)
+      expect(botDrafts[0]?.serverId).toBe(cfgOn.id)
+      expect(botDrafts[0]?.agentForward).toBe(true)
+      expect(botDrafts[1]?.serverId).toBe(credWithFlag.id)
+      expect(botDrafts[1]?.agentForward).toBeUndefined()
+
+      // 6. Only ssh_exec sets allowAgentForward: true; read-only ssh_list_ports leaves it unset/false.
+      const execCalls: Array<{ command: string; allowAgentForward?: boolean }> = []
+      vi.spyOn(tools.pool, 'exec').mockImplementation(async (req) => {
+        execCalls.push({ command: req.command, allowAgentForward: req.allowAgentForward })
+        return {
+          exitCode: 0,
+          stdout:
+            'State Recv-Q Send-Q Local Address:Port Peer Address:Port\nLISTEN 0 128 127.0.0.1:8080 0.0.0.0:*\n',
+          stderr: '',
+          truncated: false,
+          timedOut: false,
+          durationMs: 1,
+        }
+      })
+      await tools.call(SSH_LIST_PORTS, { server: cfgOn.alias }, { sessionId: 'sess-u' } as never)
+      expect(execCalls).toHaveLength(1)
+      expect(execCalls[0]?.allowAgentForward).toBeFalsy()
+
+      const toolsDirect = new SshTools({
+        hostName: () => 'Test Host',
+        vault: () => ({ ...vault, servers: [{ ...cfgOn, tier: 'standard' }] }),
+        secrets: () => secrets,
+        sessionMode: () => ({
+          mode: 'full_access',
+          tier: 'full',
+          unattended: false,
+          agentName: 'Claude Code',
+        }),
+        askAccess: () => null,
+        settleAccess: () => {},
+        askExec: () => null,
+        recordExecDirect: () => 'exec-direct',
+        updateExec: () => {},
+        askRollout: () => Promise.resolve({ decision: 'stop' }),
+        recordAlert: () => {},
+        audit: () => {},
+      })
+      try {
+        vi.spyOn(toolsDirect.pool, 'isServerHostTrusted').mockResolvedValue(true)
+        const directCalls: Array<{ command: string; allowAgentForward?: boolean }> = []
+        vi.spyOn(toolsDirect.pool, 'exec').mockImplementation(async (req) => {
+          directCalls.push({ command: req.command, allowAgentForward: req.allowAgentForward })
+          return {
+            exitCode: 0,
+            stdout: 'ok\n',
+            stderr: '',
+            truncated: false,
+            timedOut: false,
+            durationMs: 1,
+          }
+        })
+        toolsDirect.leases.grant({
+          sessionId: 'sess-full',
+          agentName: 'Claude Code',
+          servers: [{ ...cfgOn, tier: 'standard' }],
+          level: 'exec',
+          durationMinutes: 30,
+          approvedByDevice: 'Test Host',
+        })
+        await toolsDirect.call(SSH_EXEC, { servers: [cfgOn.alias], command: 'sudo -n true' }, {
+          sessionId: 'sess-full',
+        } as never)
+        expect(directCalls).toHaveLength(1)
+        expect(directCalls[0]?.allowAgentForward).toBe(true)
+      } finally {
+        toolsDirect.disconnectAll()
+      }
+    } finally {
+      tools.disconnectAll()
+    }
+  })
 })

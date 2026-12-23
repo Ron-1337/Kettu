@@ -1513,5 +1513,126 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       expect(snap.credentials).toEqual([])
       expect(secrets.get(shared.id)).toBeUndefined()
     })
+
+    it('limits agentForward to opt-in ssh_config servers, strips it on import/credential switch, and rejects non-booleans', async () => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-agent-fwd'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-agent-fwd'),
+      })
+
+      // 1. Built-in credential servers cannot enable agentForward; imported ssh_config servers start off
+      //    even if a caller attempts to inject agentForward in the import candidate.
+      const manual = await vault.upsertServer({
+        alias: 'app-node',
+        host: '10.0.2.10',
+        username: 'deploy',
+        tier: 'standard',
+        agentForward: true,
+      })
+      expect(manual.agentForward).toBeUndefined()
+
+      const { imported } = await vault.importServers([
+        {
+          alias: 'cfg-node',
+          host: '10.0.2.11',
+          port: 22,
+          username: 'ops',
+          groups: [],
+          tier: 'standard',
+          source: 'ssh_config',
+          ...({ agentForward: true } as Record<string, unknown>),
+        },
+      ])
+      const cfgServer = imported[0]!
+      expect(cfgServer.signIn).toBe('ssh_config')
+      expect(cfgServer.agentForward).toBeUndefined()
+
+      // 2. Enabling agentForward on a single ssh_config server persists across reload and partial edits.
+      const enabled = await vault.upsertServer({
+        id: cfgServer.id,
+        alias: cfgServer.alias,
+        host: cfgServer.host,
+        username: cfgServer.username,
+        tier: cfgServer.tier,
+        signIn: 'ssh_config',
+        agentForward: true,
+      })
+      expect(enabled.agentForward).toBe(true)
+
+      const preserved = await vault.upsertServer({
+        id: cfgServer.id,
+        alias: cfgServer.alias,
+        host: cfgServer.host,
+        username: cfgServer.username,
+        tier: 'production',
+        signIn: 'ssh_config',
+      })
+      expect(preserved.agentForward).toBe(true)
+
+      const reloaded = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-agent-fwd-reload'),
+      })
+      expect(reloaded.snapshot().servers.find((s) => s.id === cfgServer.id)?.agentForward).toBe(
+        true,
+      )
+
+      // 3. Disabling clears the persisted field; switching to built-in credential clears it too.
+      const disabled = await reloaded.upsertServer({
+        id: cfgServer.id,
+        alias: cfgServer.alias,
+        host: cfgServer.host,
+        username: cfgServer.username,
+        tier: 'production',
+        signIn: 'ssh_config',
+        agentForward: false,
+      })
+      expect(disabled.agentForward).toBeUndefined()
+
+      // bulkUpdateServers cannot turn on agentForward (must be toggled one server at a time).
+      await reloaded.bulkUpdateServers([cfgServer.id], {
+        tier: 'standard',
+        ...({ agentForward: true } as Record<string, unknown>),
+      })
+      expect(
+        reloaded.snapshot().servers.find((s) => s.id === cfgServer.id)?.agentForward,
+      ).toBeUndefined()
+
+      // Turning on again, then switching signIn to credential via bulkUpdateServers clears it.
+      await reloaded.upsertServer({
+        id: cfgServer.id,
+        alias: cfgServer.alias,
+        host: cfgServer.host,
+        username: cfgServer.username,
+        tier: 'standard',
+        signIn: 'ssh_config',
+        agentForward: true,
+      })
+      await reloaded.bulkUpdateServers([cfgServer.id], { signIn: 'credential' })
+      expect(
+        reloaded.snapshot().servers.find((s) => s.id === cfgServer.id)?.agentForward,
+      ).toBeUndefined()
+
+      await expect(
+        reloaded.upsertServer({
+          alias: 'bad-flag',
+          host: '10.0.2.12',
+          username: 'ops',
+          tier: 'standard',
+          signIn: 'ssh_config',
+          agentForward: 'yes' as unknown as boolean,
+        }),
+      ).rejects.toThrow(TypeError)
+    })
   })
 })

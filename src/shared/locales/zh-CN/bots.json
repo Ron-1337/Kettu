@@ -666,6 +666,7 @@
   "sshAccess": {
     "askRow": "允许用 {{name}}",
     "fullNote": "加了就是全权：能登录、执行任何命令，和你自己连上去一样。",
+    "agentForwardNote": "此服务器已开启 SSH Agent 转发。命令连接打开期间，控制该服务器的任何人都可以调用你的密钥。",
     "wantsServer": "用一台还没授权的服务器"
   },
   "event": {

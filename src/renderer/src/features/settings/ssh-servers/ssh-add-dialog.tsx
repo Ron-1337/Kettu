@@ -808,6 +808,9 @@ function SshAddDialogBody({
           onGroupChange={(group) => setDraft({ group })}
           production={draft.production}
           onProductionChange={(production) => setDraft({ production })}
+          agentForward={false}
+          agentForwardSupported={false}
+          onAgentForwardChange={() => {}}
           disabled={connecting}
         />
       </div>

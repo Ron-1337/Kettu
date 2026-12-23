@@ -215,6 +215,11 @@ export interface ManagedSshServer {
   configFile?: string
   jumpServerId?: string
   credentialId?: string
+  /**
+   * Opt-in SSH Agent Forwarding (`ForwardAgent`) for `ssh_exec` on system OpenSSH (`ssh_config`)
+   * servers. Default off; local-only (never imported from `~/.ssh/config` or synced).
+   */
+  agentForward?: boolean
   hostKey?: SshHostKey
   /** Last detected remote OS family and label from a check. */
   remoteOs?: SshRemoteOsFamily
@@ -229,6 +234,30 @@ export interface ManagedSshServer {
 /** Returns the effective sign-in mode for a server (`'ssh_config'` vs `'credential'`). */
 export function serverSignInMode(server: Pick<ManagedSshServer, 'signIn'>): SshSignInMode {
   return server.signIn === 'ssh_config' ? 'ssh_config' : 'credential'
+}
+
+/** True when this server connects via the system OpenSSH client and can use agent forwarding. */
+export function serverSupportsAgentForward(server: Pick<ManagedSshServer, 'signIn'>): boolean {
+  return serverSignInMode(server) === 'ssh_config'
+}
+
+/** True when opt-in SSH agent forwarding is active for this server. */
+export function serverHasAgentForward(
+  server: Pick<ManagedSshServer, 'signIn' | 'agentForward'>,
+): boolean {
+  return server.agentForward === true && serverSupportsAgentForward(server)
+}
+
+/** Snapshot of one target server shown inside SSH approval cards. */
+export interface SshEntryTarget {
+  id: string
+  alias: string
+  /** The name the user gave it, when there is one. */
+  name?: string
+  endpoint: string
+  tier: SshServerTier
+  jumpAlias?: string
+  agentForward?: boolean
 }
 
 /** True when this server originates from `~/.ssh/config` (address managed in config). */
@@ -414,6 +443,7 @@ export interface SshServerUpsertInput {
   configFile?: string | null
   jumpServerId?: string | null
   credentialId?: string | null
+  agentForward?: boolean
 }
 
 export interface SshCredentialUpsertInput {

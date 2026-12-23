@@ -1,6 +1,30 @@
-// Servers named in an SSH tool's call that could be more than one.
+// Target resolution and entry formatting helpers shared by SSH tools.
 
-import { sshServersCalled, type ManagedSshServer } from '@shared/ssh-vault'
+import { serverHasAgentForward, sshServersCalled, type ManagedSshServer } from '@shared/ssh-vault'
+import type { SshEntryTarget } from '@shared/thread'
+
+export function formatEndpoint(server: ManagedSshServer): string {
+  return `${server.username}@${server.host}:${server.port}`
+}
+
+export function toEntryTargets(
+  servers: readonly ManagedSshServer[],
+  allServers: readonly ManagedSshServer[],
+): SshEntryTarget[] {
+  const byId = new Map(allServers.map((s) => [s.id, s]))
+  return servers.map((s) => {
+    const jumpAlias = s.jumpServerId ? byId.get(s.jumpServerId)?.alias : s.proxyJump
+    return {
+      id: s.id,
+      alias: s.alias,
+      ...(s.name ? { name: s.name } : {}),
+      endpoint: formatEndpoint(s),
+      tier: s.tier,
+      ...(jumpAlias ? { jumpAlias } : {}),
+      ...(serverHasAgentForward(s) ? { agentForward: true } : {}),
+    }
+  })
+}
 
 /**
  * Why a call that names a server in `server` or `servers` cannot go on: several servers have that

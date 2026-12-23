@@ -696,6 +696,7 @@
   "sshAccess": {
     "askRow": "Allow using {{name}}",
     "fullNote": "A granted server gives full access: it can sign in and run any command, as if you connected yourself.",
+    "agentForwardNote": "SSH agent forwarding is enabled on this server. Whoever controls it can use your keys while a command connection is open.",
     "wantsServer": "use a server it has no grant for"
   },
   "event": {

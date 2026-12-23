@@ -25,6 +25,7 @@ import {
   buildSshRevokeLeaseParams,
   formatSshDialogError,
   isConfigSshServer,
+  serverHasAgentForward,
   serverSignInMode,
   sshLoginUsage,
   sshServerDisplayName,
@@ -1063,6 +1064,9 @@ function ServerRow({
                 <span className="k-name">{sshServerDisplayName(server)}</span>
                 {server.tier === 'production' && (
                   <span className="ss-prod">{t('sshServers.badges.production')}</span>
+                )}
+                {serverHasAgentForward(server) && (
+                  <span className="ss-agent-fwd">{t('sshServers.badges.agentForward')}</span>
                 )}
                 {justAdded && <span className="ss-just">{t('sshServers.list.justAdded')}</span>}
               </span>

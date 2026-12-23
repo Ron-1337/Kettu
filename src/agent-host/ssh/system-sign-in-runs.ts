@@ -4,7 +4,11 @@
 import type { ChildProcess } from 'node:child_process'
 import { rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { sshServerDisplayName, type ManagedSshServer } from '@shared/ssh-vault'
+import {
+  serverHasAgentForward,
+  sshServerDisplayName,
+  type ManagedSshServer,
+} from '@shared/ssh-vault'
 import { defaultSshConfigFile, type ResolvedSshConfig } from '../../main/ssh-config'
 import { formatUserKnownHostsOption } from '../../main/ssh-known-hosts'
 import { OPTIONS as SSH_BASE_OPTIONS, type SshProgram } from '../../remote-host/ssh'
@@ -36,6 +40,8 @@ export interface SystemControlEntry {
   execHolds: number
   /** The connection the user signed in to, which this entry's commands share. */
   master: SshMaster | null
+  /** True once a ControlMaster on `controlPath` was started with `ForwardAgent=yes`. */
+  agentMasterStarted: boolean
   signingIn: SigningIn | null
   /** The last sign-in that failed; commands that were already on their way share it. */
   signInFailure: { at: number; error: Error } | null
@@ -160,7 +166,17 @@ export class SystemSignIns {
     // Without a question the server took this computer at once, so the command itself printed what
     // looked like a refusal, and must not run twice.
     const master = entry.master as SshMaster | null
-    return master?.answered ? this.host.run(args, options) : run
+    if (!master?.answered) return run
+    const retryArgs = entry.controlPath
+      ? args.map((arg) =>
+          arg === 'ControlMaster=no'
+            ? 'ControlMaster=auto'
+            : arg === 'ControlPath=none'
+              ? `ControlPath=${entry.controlPath}`
+              : arg,
+        )
+      : args
+    return this.host.run(retryArgs, options)
   }
 
   /** Behind a jump host known to ask the user, no hop may answer it with nothing. */
@@ -264,6 +280,7 @@ export class SystemSignIns {
     target: SignInTarget,
     signIn: SshSignIn,
     signal: AbortSignal,
+    allowAgentForward: boolean,
   ): Promise<SshMaster> {
     const { server, resolved, hostArgs } = target
     const limit = await this.signInLimit(server.alias)
@@ -273,12 +290,17 @@ export class SystemSignIns {
     try {
       const master = await withPrivateDir(await this.host.ensureControlDir(), async (askDir) => {
         const hops = await this.hopArgs(askDir, true)
+        const baseOpts = SSH_BASE_OPTIONS.filter(
+          (option, i, all) => !isBatchMode(option, all[i + 1]),
+        ).flatMap((option) =>
+          allowAgentForward && option === '-a' ? ['-o', 'ForwardAgent=yes'] : [option],
+        )
         return openMaster({
           program: this.host.program,
           args: (ready) => [
             ...this.host.program.args,
             ...hops,
-            ...SSH_BASE_OPTIONS.filter((option, i, all) => !isBatchMode(option, all[i + 1])),
+            ...baseOpts,
             '-N',
             '-o',
             'ControlMaster=yes',
@@ -319,12 +341,20 @@ export class SystemSignIns {
     entry.onTeardown.add(stop)
     const open = async (): Promise<void> => {
       try {
-        const master = await this.signInMaster(entry.controlPath, target, signIn, abort.signal)
+        const allowAgentForward = serverHasAgentForward(target.server)
+        const master = await this.signInMaster(
+          entry.controlPath,
+          target,
+          signIn,
+          abort.signal,
+          allowAgentForward,
+        )
         if (!this.host.isEntryActive(entry)) {
           master.close()
           throw new SshMasterFailedError()
         }
         entry.master = master
+        if (allowAgentForward) entry.agentMasterStarted = true
         void master.closed.then(() => this.host.teardown(entry))
       } catch (error) {
         entry.signInFailure = {
@@ -383,7 +413,7 @@ export class SystemSignIns {
     const controlPath = await this.host.controlSocketPath('probe', target.server.id)
     let master: SshMaster | null = null
     try {
-      master = await this.signInMaster(controlPath, target, signIn, signal)
+      master = await this.signInMaster(controlPath, target, signIn, signal, false)
       const startedAt = Date.now()
       const run = await this.host.run(
         args.map((arg) => (arg === 'ControlPath=none' ? `ControlPath=${controlPath}` : arg)),

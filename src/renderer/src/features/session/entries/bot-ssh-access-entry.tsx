@@ -144,8 +144,14 @@ function BotSshAccessCard({
               {entry.production && (
                 <span className="ks-bot-access__prod">{t('bots:grants.production')}</span>
               )}
+              {entry.agentForward && (
+                <span className="ks-bot-access__prod">{t('session:ssh.agentForwardBadge')}</span>
+              )}
               <span>{t('bots:sshAccess.fullNote')}</span>
             </div>
+            {entry.agentForward && (
+              <p className="ks-bot-access__note">{t('bots:sshAccess.agentForwardNote')}</p>
+            )}
           </div>
         </PermissionRequest>
         {error && (

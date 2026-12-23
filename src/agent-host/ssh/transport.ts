@@ -142,6 +142,8 @@ export interface SshExecRequest extends SshTransportContext {
   signal?: AbortSignal
   /** Keeps the underlying SSH connection and exec stream alive across normal turn ends. */
   surviveTurnEnd?: boolean
+  /** Internal flag: true only for agent-run `ssh_exec` commands, never read-only probes. */
+  allowAgentForward?: boolean
 }
 
 export interface SshReadFileRequest extends SshTransportContext {

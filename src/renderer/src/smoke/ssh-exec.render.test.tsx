@@ -61,4 +61,52 @@ describe('The SSH trial run card', () => {
     expect(screen.getByText(/web-2/)).toBeTruthy()
     expect(screen.queryByText(/web-1/)).toBeNull()
   })
+
+  it('shows SSH agent forwarding indicator on both exec approval and canary review cards only when enabled', () => {
+    const baseApproval: SshExecEntry = {
+      ...entryOf(),
+      phase: 'pending_exec',
+    }
+    show(baseApproval)
+    render(
+      <TooltipProvider>
+        <SshExecCard sessionId={SESSION} entryId="exec-1" agentName="Agent" />
+      </TooltipProvider>,
+    )
+    expect(screen.queryByText('AGENT')).toBeNull()
+    expect(screen.queryByText(/SSH agent forwarding is enabled/i)).toBeNull()
+
+    const withAgentForward: SshExecEntry = {
+      ...baseApproval,
+      targets: [{ ...baseApproval.targets[0]!, agentForward: true }, baseApproval.targets[1]!],
+    }
+    act(() => show(withAgentForward))
+    expect(screen.getByText('AGENT')).toBeTruthy()
+    expect(screen.getByText(/whoever controls a marked server can use your keys/i)).toBeTruthy()
+
+    const canaryReviewOff: SshExecEntry = {
+      ...baseApproval,
+      phase: 'pending_rollout',
+      canaryResult: {
+        serverId: 'id-web-1',
+        alias: 'web-1',
+        status: 'ok',
+        exitCode: 0,
+        stdout: 'up 10 days',
+        stderr: '',
+        durationMs: 120,
+      },
+    }
+    act(() => show(canaryReviewOff))
+    expect(screen.queryByText('AGENT')).toBeNull()
+    expect(screen.queryByText(/SSH agent forwarding is enabled/i)).toBeNull()
+
+    const canaryReviewOn: SshExecEntry = {
+      ...canaryReviewOff,
+      targets: [baseApproval.targets[0]!, { ...baseApproval.targets[1]!, agentForward: true }],
+    }
+    act(() => show(canaryReviewOn))
+    expect(screen.getByText('AGENT')).toBeTruthy()
+    expect(screen.getByText(/whoever controls a marked server can use your keys/i)).toBeTruthy()
+  })
 })

@@ -3354,6 +3354,7 @@
       "read": "仅只读",
       "exec": "只读 + 执行"
     },
+    "agentForwardBadge": "Agent 转发",
     "duration": {
       "minutes": "{{minutes}} 分钟",
       "session": "本次会话"
@@ -3368,6 +3369,7 @@
       "title": "{{agent}} 请求 SSH 访问",
       "subtitle_other": "{{host}} 上的 {{count}} 台服务器",
       "prodNotice": "包含生产环境服务器。非完全访问模式下，所有生产命令都需要逐条弹窗审批。",
+      "agentForwardNotice": "标记的服务器已开启 SSH Agent 转发。命令连接打开期间，控制该服务器的任何人都可以调用你的密钥。",
       "durationLabel": "授权时长",
       "deny": "拒绝",
       "allowReadOnly": "仅允许只读",

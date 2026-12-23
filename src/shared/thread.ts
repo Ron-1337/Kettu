@@ -51,8 +51,8 @@ import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
   SshAccessLevel,
+  SshEntryTarget,
   SshLeaseDurationMinutes,
-  SshServerTier,
 } from './ssh-vault'
 import {
   isSessionFailureReason,
@@ -2742,6 +2742,8 @@ export interface BotSshAccessEntry {
   /** `user@host:port`, as the SSH servers list shows it. */
   endpoint: string
   production: boolean
+  /** True when opt-in SSH agent forwarding is enabled on this server. */
+  agentForward?: boolean
   /** What the Bot may do on it now. */
   current: 'none' | 'read'
   /** What it asks for; the user may allow read-only instead. */
@@ -2814,16 +2816,7 @@ export interface BotHandoffEntry {
   after: string | null
 }
 
-/** Snapshot of one target server shown inside SSH approval cards. */
-export interface SshEntryTarget {
-  id: string
-  alias: string
-  /** The name the user gave it, when there is one. */
-  name?: string
-  endpoint: string
-  tier: SshServerTier
-  jumpAlias?: string
-}
+export type { SshEntryTarget }
 
 export type SshAccessOutcome =
   | {

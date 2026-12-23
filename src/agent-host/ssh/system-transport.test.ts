@@ -1,4 +1,4 @@
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -1474,6 +1474,176 @@ describe('SystemSshTransport and SSH problem classification', () => {
     } finally {
       fallbackTransport.disconnectAll()
       await fallbackTransport.flushTeardowns()
+    }
+  })
+
+  it('passes ForwardAgent=yes only for exec on opted-in ssh_config servers, overrides config ForwardAgent yes when off, and tears down connections on disconnect', async () => {
+    const userKh = path.join(dir, 'known_hosts')
+    await writeFile(userKh, `10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)
+    // Even if ~/.ssh/config sets ForwardAgent yes, default-off servers must pass `-a` so config cannot enable it.
+    await mkdir(path.join(dir, '.ssh'), { recursive: true })
+    await writeFile(path.join(dir, '.ssh', 'config'), 'Host *\n  ForwardAgent yes\n')
+
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctrl'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'linux',
+    })
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+    const defaultServer = makeServer({ id: 'cfg-off', alias: 'cfg-off' })
+    const credentialServer = makeServer({
+      id: 'cred-on',
+      alias: 'cred-on',
+      signIn: 'credential',
+      agentForward: true,
+    })
+    const optInServer = makeServer({ id: 'cfg-on', alias: 'cfg-on', agentForward: true })
+
+    try {
+      // 1. Default off: exec passes `-a` (which overrides `ForwardAgent yes` in ssh config) and never enables ForwardAgent.
+      await transport.exec({
+        sessionId: 's-af-off',
+        server: defaultServer,
+        allServers: [defaultServer],
+        credentials: [],
+        secrets,
+        command: 'echo off',
+        allowAgentForward: true,
+      })
+      let calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+
+      // 1b. Non-ssh_config server never gets ForwardAgent=yes even if agentForward is set on the object.
+      await writeFile(logFile, '')
+      await transport.exec({
+        sessionId: 's-af-cred',
+        server: credentialServer,
+        allServers: [credentialServer],
+        credentials: [],
+        secrets,
+        command: 'echo cred',
+        allowAgentForward: true,
+      })
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+
+      // 1c. Internal read-only exec probes (e.g. ssh_list_ports without allowAgentForward) keep `-a`
+      //     and ControlMaster=no even on opted-in servers.
+      await writeFile(logFile, '')
+      await transport.exec({
+        sessionId: 's-af-on',
+        server: optInServer,
+        allServers: [optInServer],
+        credentials: [],
+        secrets,
+        command: 'ss -lnt',
+      })
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+      expect(calls[0]).toContain('ControlMaster=no')
+
+      // 2. Opt-in server: probe keeps `-a`.
+      await writeFile(logFile, '')
+      const probed = await transport.probe(optInServer)
+      expect(probed.status).toBe('verified')
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+
+      // 3. Opt-in server: readFile before exec keeps `-a` AND uses ControlMaster=no so it never
+      //    spawns a `-a` ControlMaster socket ahead of exec.
+      await writeFile(logFile, '')
+      const readTransport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, 'ctrl-rf'),
+        program: fakeProgram('read_file_text'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'linux',
+      })
+      try {
+        const fileRes = await readTransport.readFile({
+          sessionId: 's-af-order',
+          server: optInServer,
+          allServers: [optInServer],
+          credentials: [],
+          secrets,
+          remotePath: '/etc/hosts',
+        })
+        expect(fileRes.content).toContain('line1')
+        calls = await readLoggedCalls()
+        expect(calls).toHaveLength(1)
+        expect(calls[0]).toContain('-a')
+        expect(calls[0]).not.toContain('ForwardAgent=yes')
+        expect(calls[0]).toContain('ControlMaster=no')
+      } finally {
+        readTransport.disconnectAll()
+        await readTransport.flushTeardowns()
+      }
+
+      // 4. Opt-in server: ssh_exec (allowAgentForward: true) passes `-o ForwardAgent=yes` and omits `-a`, with ControlMaster=auto.
+      await writeFile(logFile, '')
+      await transport.exec({
+        sessionId: 's-af-on',
+        server: optInServer,
+        allServers: [optInServer],
+        credentials: [],
+        secrets,
+        command: 'sudo -n true',
+        allowAgentForward: true,
+      })
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).not.toContain('-a')
+      expect(calls[0]).toContain('ForwardAgent=yes')
+      expect(calls[0]).toContain('ControlMaster=auto')
+      const activeControlPath = transport.controlPathFor('s-af-on', optInServer.id)
+      expect(activeControlPath).toBeTruthy()
+
+      // 5. Opt-in server: port-forward warmup keeps `-a` and never enables ForwardAgent.
+      await writeFile(logFile, '')
+      const lease = await transport.acquireForForward({
+        sessionId: 's-af-fwd',
+        server: optInServer,
+        allServers: [optInServer],
+        credentials: [],
+        secrets,
+      })
+      lease.release()
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+      expect(calls[0]).toContain('ControlMaster=no')
+
+      // 6. Turning agentForward off invalidates the server and closes open ControlMaster connections.
+      await writeFile(logFile, '')
+      expect(transport.disconnectServersAcrossSessions([optInServer.id])).toBeGreaterThanOrEqual(1)
+      await transport.flushTeardowns()
+      expect(transport.controlPathFor('s-af-on', optInServer.id)).toBeNull()
+      calls = await readLoggedCalls()
+      expect(
+        calls.some(
+          (args) =>
+            args.includes('-S') &&
+            args.includes(activeControlPath!) &&
+            args.includes('-O') &&
+            args.includes('exit'),
+        ),
+      ).toBe(true)
+    } finally {
+      transport.disconnectAll()
+      await transport.flushTeardowns()
     }
   })
 })

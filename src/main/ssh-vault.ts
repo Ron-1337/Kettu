@@ -189,6 +189,7 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     typeof raw.note === 'string' &&
     (raw.name === undefined || typeof raw.name === 'string') &&
     (raw.configFile === undefined || typeof raw.configFile === 'string') &&
+    (raw.agentForward === undefined || typeof raw.agentForward === 'boolean') &&
     typeof raw.updatedAt === 'number'
   )
 }
@@ -561,6 +562,9 @@ export class SshVault {
     if (input.name !== undefined && input.name !== null && typeof input.name !== 'string') {
       throw new TypeError('name must be a string')
     }
+    if (input.agentForward !== undefined && typeof input.agentForward !== 'boolean') {
+      throw new TypeError('agentForward must be a boolean')
+    }
     const host = input.host.trim()
     const username = input.username.trim()
     const port = input.port ?? 22
@@ -694,6 +698,10 @@ export class SshVault {
           ? this.servers.findIndex((s) => s.id === preservedId)
           : -1
 
+    const agentForward =
+      signIn === 'ssh_config' &&
+      (input.agentForward !== undefined ? input.agentForward : existing?.agentForward === true)
+
     const record: ManagedSshServer = {
       id: targetId,
       alias,
@@ -710,6 +718,7 @@ export class SshVault {
       ...(configFile ? { configFile } : {}),
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
+      ...(agentForward ? { agentForward: true } : {}),
       ...(existing?.hostKey && !endpointChanged
         ? { hostKey: { ...existing.hostKey } }
         : !existing && options?.hostKey
@@ -793,11 +802,13 @@ export class SshVault {
         } else {
           server.signIn = 'credential'
           server.credentialId = patch.credentialId
+          delete server.agentForward
         }
         delete server.lastCheck
         modified = true
       } else if (patch.signIn === 'credential') {
         server.signIn = 'credential'
+        delete server.agentForward
         delete server.lastCheck
         modified = true
       }

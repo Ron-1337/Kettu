@@ -29,6 +29,9 @@ export function SshMoreOptions({
   onGroupChange,
   production,
   onProductionChange,
+  agentForward,
+  agentForwardSupported,
+  onAgentForwardChange,
   disabled,
   children,
 }: {
@@ -43,6 +46,9 @@ export function SshMoreOptions({
   onGroupChange: (group: string) => void
   production: boolean
   onProductionChange: (production: boolean) => void
+  agentForward: boolean
+  agentForwardSupported: boolean
+  onAgentForwardChange: (agentForward: boolean) => void
   disabled?: boolean
   /** Rows only the Edit dialog has, such as the host key. */
   children?: React.ReactNode
@@ -136,6 +142,22 @@ export function SshMoreOptions({
               checked={production}
               disabled={disabled}
               onChange={onProductionChange}
+            />
+          </div>
+          <div className="ss-switchline">
+            <span>
+              <b>{t('sshServers.more.agentForward')}</b>
+              <small>
+                {agentForwardSupported
+                  ? t('sshServers.more.agentForwardHint')
+                  : t('sshServers.more.agentForwardUnavailable')}
+              </small>
+            </span>
+            <SettingSwitch
+              label={t('sshServers.more.agentForward')}
+              checked={agentForwardSupported && agentForward}
+              disabled={disabled || !agentForwardSupported}
+              onChange={onAgentForwardChange}
             />
           </div>
           {children}

@@ -52,6 +52,7 @@ import {
   type ParsedRemoteOs,
   type SshDisconnectOptions,
   type SshExecOutput,
+  type SshExecRequest,
   type SshForwardClientLease,
   type SshReadFileOutput,
 } from './transport'
@@ -1239,19 +1240,7 @@ export class SshClientPool {
     }
   }
 
-  async exec(options: {
-    sessionId: string
-    server: ManagedSshServer
-    allServers: readonly ManagedSshServer[]
-    credentials: readonly SshCredentialMeta[]
-    secrets: SshSecretsPush
-    command: string
-    cwd?: string
-    timeoutSec?: number
-    signal?: AbortSignal
-    surviveTurnEnd?: boolean
-    signIn?: SshSignIn
-  }): Promise<SshExecOutput> {
+  async exec(options: SshExecRequest): Promise<SshExecOutput> {
     if (serverSignInMode(options.server) === 'ssh_config') {
       return this.systemTransport.exec(options)
     }

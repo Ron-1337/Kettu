@@ -150,6 +150,7 @@ function SshExecApprovalCard({
   }
 
   const isHighRisk = entry.highRiskMatches.length > 0
+  const hasAgentForward = entry.targets.some((target) => target.agentForward)
   const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
   const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
   const disabled = answering !== null || away
@@ -253,6 +254,11 @@ function SshExecApprovalCard({
                         PROD
                       </span>
                     )}
+                    {target.agentForward && (
+                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--warning)">
+                        {t('ssh.agentForwardBadge')}
+                      </span>
+                    )}
                   </span>
                 ))}
               </div>
@@ -275,6 +281,18 @@ function SshExecApprovalCard({
                 </button>
               )}
             </div>
+
+            {hasAgentForward && (
+              <div className="flex items-start gap-2 rounded-xl border border-border-subtle bg-(--warning-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--warning)">
+                <HugeiconsIcon
+                  icon={Shield01Icon}
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                />
+                <span>{t('ssh.access.agentForwardNotice')}</span>
+              </div>
+            )}
 
             {/* Canary toggle */}
             {canCanary && (
@@ -445,6 +463,7 @@ function SshCanaryReviewCard({
   const remainingCount = Math.max(0, entry.targets.length - 1)
   const canaryAlias = canary?.alias ?? entry.canaryTargetAlias
   const canaryTarget = entry.targets.find((target) => target.alias === canaryAlias)
+  const hasAgentForward = entry.targets.some((target) => target.agentForward)
 
   useEffect(() => {
     revealWaiting(card.current)
@@ -488,11 +507,18 @@ function SshCanaryReviewCard({
               />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="text-ui font-semibold text-foreground">
-                {failed
-                  ? t('ssh.canary.failedTitle', { alias: shortNameOf(entry, canaryAlias) })
-                  : t('ssh.canary.passedTitle', { alias: shortNameOf(entry, canaryAlias) })}
-              </p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <p className="text-ui font-semibold text-foreground">
+                  {failed
+                    ? t('ssh.canary.failedTitle', { alias: shortNameOf(entry, canaryAlias) })
+                    : t('ssh.canary.passedTitle', { alias: shortNameOf(entry, canaryAlias) })}
+                </p>
+                {hasAgentForward && (
+                  <span className="rounded-md bg-(--warning-tint) px-1.5 py-0.5 text-[calc(10px*var(--ui-scale))] font-semibold text-(--warning)">
+                    {t('ssh.agentForwardBadge')}
+                  </span>
+                )}
+              </div>
               {canaryTarget && (
                 <p
                   dir="ltr"
@@ -530,6 +556,17 @@ function SshCanaryReviewCard({
               </pre>
             ) : (
               <p className="text-hint text-tertiary">{t('ssh.canary.noOutput')}</p>
+            )}
+            {hasAgentForward && (
+              <div className="flex items-start gap-2 rounded-xl border border-border-subtle bg-(--warning-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--warning)">
+                <HugeiconsIcon
+                  icon={Shield01Icon}
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                />
+                <span>{t('ssh.access.agentForwardNotice')}</span>
+              </div>
             )}
             {failed && (
               <div className="flex items-center gap-2 text-[calc(12px*var(--ui-scale))] text-(--danger)">

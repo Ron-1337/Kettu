@@ -83,6 +83,21 @@
   vertical-align: 1px;
 }
 
+.ss-agent-fwd {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--warning-tint);
+  color: var(--warning);
+  font-size: calc(11px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
+  font-weight: 500;
+  letter-spacing: 0.1px;
+  vertical-align: 1px;
+}
+
 .ss-tools {
   position: relative;
   display: inline-flex;
