@@ -2965,11 +2965,12 @@ describe('SshClientPool in-flight handshake cancellation', () => {
     expect(targetAgentRequests).toBe(2)
     expect(jumpAgentRequests).toBe(0)
 
-    // 3. Remote sshd rejecting auth-agent-req@openssh.com surfaces an actionable error.
+    // 3. Remote sshd rejecting auth-agent-req@openssh.com on a fresh connection surfaces an
+    //    actionable AllowAgentForwarding error.
     rejectTargetAgent = true
     await expect(
       pool.exec({
-        sessionId: 'fwd-s2',
+        sessionId: 'fwd-s2-rejected',
         server: targetOptIn,
         allServers: [jumpServer, targetOptIn],
         credentials: [agentCred],
@@ -3038,5 +3039,334 @@ describe('SshClientPool in-flight handshake cancellation', () => {
     expect(structured.servers.find((s) => s.alias === 'target-off')?.agentForward).toBe(false)
     expect(structured.servers.find((s) => s.alias === 'target-on')?.agentForward).toBe(true)
     expect((listed.content[0] as { text: string }).text).toContain('agentForward=on')
+  }, 20_000)
+
+  it('keeps SSH agent forwarding working across repeated & concurrent pooled execs on OpenSSH single-call sshd and distinguishes channel drops from rejections', async () => {
+    const hostKey = generateRsaPem()
+    const { key: agentKey } = generateEd25519Key()
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-agent-openssh-'))
+    const agentSocketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\kettu-test-agent-openssh-${randomUUID()}`
+        : join(dir, 'agent.sock')
+
+    const agentSockets = new Set<Socket>()
+    const agent = createServer((socket) => {
+      agentSockets.add(socket)
+      socket.on('close', () => agentSockets.delete(socket))
+      const protocol = new AgentProtocol(false)
+      socket.pipe(protocol).pipe(socket)
+      protocol.on('identities', (req) => {
+        protocol.getIdentitiesReply(req, [agentKey])
+      })
+      protocol.on('sign', (req, pubKey, data, options) => {
+        if (!agentKey.getPublicSSH().equals(pubKey.getPublicSSH())) {
+          protocol.failureReply(req)
+          return
+        }
+        const sig = agentKey.sign(data, options.hash)
+        if (sig instanceof Error) {
+          protocol.failureReply(req)
+          return
+        }
+        protocol.signReply(req, sig)
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      agent.once('error', reject)
+      agent.listen(agentSocketPath, resolve)
+    })
+    closers.push(async () => {
+      await new Promise<void>((resolve) => {
+        for (const sock of agentSockets) sock.destroy()
+        agent.close(() => resolve())
+      })
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    // Opens a reverse `auth-agent@openssh.com` channel from the mock sshd back to the client
+    // and runs a real `getIdentities` + `sign` round-trip over it (modeling `ssh-add -L` /
+    // `pam_ssh_agent_auth`).
+    const openReverseAuthAgent = (
+      client: import('ssh2').Connection,
+    ): Promise<import('ssh2').ServerChannel> =>
+      new Promise((resolve, reject) => {
+        const internal = client as unknown as {
+          _chanMgr: { add(cb: unknown): number }
+          _protocol: {
+            openssh_authAgent(chan: number, initWindow: number, maxPacket: number): void
+          }
+        }
+        const wrapper = Object.assign(
+          (err: Error | undefined, stream?: import('ssh2').ServerChannel) => {
+            if (err || !stream) reject(err ?? new Error('auth-agent channel rejected'))
+            else resolve(stream)
+          },
+          { type: 'auth-agent@openssh.com' },
+        )
+        const localChan = internal._chanMgr.add(wrapper)
+        if (localChan === -1) {
+          reject(new Error('No free channels'))
+          return
+        }
+        internal._protocol.openssh_authAgent(localChan, 2 * 1024 * 1024, 32 * 1024)
+      })
+
+    const signViaForwardedAgent = async (
+      client: import('ssh2').Connection,
+      payload: Buffer,
+    ): Promise<boolean> => {
+      const chan = await openReverseAuthAgent(client)
+      try {
+        const proto = new AgentProtocol(true)
+        chan.pipe(proto).pipe(chan)
+        const keys = await new Promise<ParsedKey[]>((resolve, reject) => {
+          proto.getIdentities((err, list) => {
+            if (err) reject(err)
+            else resolve((list as ParsedKey[] | undefined) ?? [])
+          })
+        })
+        if (keys.length === 0) return false
+        const sig = await new Promise<Buffer>((resolve, reject) => {
+          proto.sign(keys[0]!, payload, (err, signature) => {
+            if (err || !signature) reject(err ?? new Error('missing signature'))
+            else resolve(signature)
+          })
+        })
+        return agentKey.verify(payload, sig) === true
+      } finally {
+        try {
+          chan.close()
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+
+    // Mirrors OpenSSH sshd `session.c`: `session_auth_agent_req()` keeps a connection-wide
+    // `static int called = 0;` and rejects any second `auth-agent-req@openssh.com` that asks
+    // for a reply (`want_reply=1`), while keeping `auth_sock_name` active for all later channels.
+    const calledPerConn = new WeakSet<import('ssh2').Connection>()
+    let mode: 'openssh' | 'deny' | 'drop' = 'openssh'
+    let firstReplyDelayMs = 0
+    let wantReplyCount = 0
+    let noReplyCount = 0
+    let lastClient: import('ssh2').Connection | null = null
+
+    const sshd = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'ops',
+      allowedKey: agentKey,
+      files: { '/etc/os-release': 'ID=debian\nVERSION_ID="13"\n' },
+      onAuthAgent: (accept, reject, client) => {
+        lastClient = client
+        const wantReply = typeof accept === 'function' || typeof reject === 'function'
+        if (wantReply) wantReplyCount++
+        else noReplyCount++
+
+        if (mode === 'drop') {
+          client.end()
+          return
+        }
+        if (mode === 'deny') {
+          reject?.()
+          return
+        }
+        if (calledPerConn.has(client)) {
+          // OpenSSH `if (called) return 0;` -> SSH_MSG_CHANNEL_FAILURE when want_reply=1!
+          reject?.()
+          return
+        }
+        calledPerConn.add(client)
+        if (firstReplyDelayMs > 0) {
+          setTimeout(() => accept?.(), firstReplyDelayMs)
+        } else {
+          accept?.()
+        }
+      },
+      execHandler: () => ({ code: 0 }),
+      execStreamHandler: (cmd, stream, client) => {
+        lastClient = client
+        void (async () => {
+          try {
+            if (!calledPerConn.has(client)) {
+              stream.stderr.write('SSH_AUTH_SOCK missing\n')
+              stream.exit(1)
+              stream.end()
+              return
+            }
+            const verified = await signViaForwardedAgent(client, Buffer.from(`challenge:${cmd}`))
+            stream.write(verified ? `signed:${cmd}\n` : `invalid:${cmd}\n`)
+            stream.exit(verified ? 0 : 1)
+            stream.end()
+          } catch (err) {
+            stream.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
+            stream.exit(1)
+            stream.end()
+          }
+        })()
+      },
+    })
+    closers.push(() => sshd.close())
+
+    const pool = new SshClientPool()
+    closers.push(async () => {
+      pool.disconnectAll()
+    })
+
+    const agentCred: SshCredentialMeta = {
+      id: 'cred-openssh-fwd',
+      name: 'Local Agent',
+      authType: 'ssh_agent',
+      agentProvider: 'custom',
+      agentSocketPath,
+      updatedAt: 1,
+    }
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+    const server: ManagedSshServer = {
+      id: 'openssh-prod',
+      alias: 'hk01',
+      host: '127.0.0.1',
+      port: sshd.port,
+      username: 'ops',
+      groups: [],
+      tier: 'production',
+      note: '',
+      credentialId: agentCred.id,
+      agentForward: true,
+      hostKey: { algorithm: sshd.algorithm, fingerprint: sshd.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+
+    // 1. Sequential exec #1, #2, #3 interleaved with SFTP readFile on ONE pooled connection.
+    await expect(
+      pool.exec({
+        sessionId: 'openssh-s1',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'sudo -n id',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'signed:sudo -n id\n' })
+    expect(sshd.activeConnectionCount()).toBe(1)
+
+    // While idle between execs, unsolicited auth-agent@openssh.com opens must be rejected.
+    expect(lastClient).not.toBeNull()
+    await expect(openReverseAuthAgent(lastClient!)).rejects.toThrow()
+
+    // Interleaved SFTP readFile succeeds on the same pooled connection.
+    await expect(
+      pool.readFile({
+        sessionId: 'openssh-s1',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        remotePath: '/etc/os-release',
+      }),
+    ).resolves.toMatchObject({ content: 'ID=debian\nVERSION_ID="13"\n' })
+    expect(sshd.activeConnectionCount()).toBe(1)
+
+    // 2nd & 3rd exec on the SAME pooled connection must NOT trigger AllowAgentForwarding
+    // rejection and must still complete real agent signing.
+    await expect(
+      pool.exec({
+        sessionId: 'openssh-s1',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'sudo ss -tulpn',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'signed:sudo ss -tulpn\n' })
+    await expect(
+      pool.exec({
+        sessionId: 'openssh-s1',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'ssh-add -L',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'signed:ssh-add -L\n' })
+    expect(sshd.activeConnectionCount()).toBe(1)
+    expect(wantReplyCount).toBe(1)
+    expect(noReplyCount).toBe(2)
+
+    // After exec #3 closes, idle connection rejects unsolicited agent opens again.
+    await expect(openReverseAuthAgent(lastClient!)).rejects.toThrow()
+
+    // 2. Concurrent first-time execs on a fresh connection serialize initial auth-agent-req.
+    wantReplyCount = 0
+    noReplyCount = 0
+    firstReplyDelayMs = 40
+    const [c1, c2] = await Promise.all([
+      pool.exec({
+        sessionId: 'openssh-concurrent-ok',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'cmd-1',
+      }),
+      pool.exec({
+        sessionId: 'openssh-concurrent-ok',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'cmd-2',
+      }),
+    ])
+    firstReplyDelayMs = 0
+    expect(c1).toMatchObject({ exitCode: 0, stdout: 'signed:cmd-1\n' })
+    expect(c2).toMatchObject({ exitCode: 0, stdout: 'signed:cmd-2\n' })
+    expect(wantReplyCount).toBe(1)
+    expect(noReplyCount).toBe(1)
+
+    // 3. Concurrent first-time execs against `AllowAgentForwarding no`: BOTH reject cleanly.
+    mode = 'deny'
+    const denied = await Promise.allSettled([
+      pool.exec({
+        sessionId: 'openssh-concurrent-deny',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'denied-1',
+      }),
+      pool.exec({
+        sessionId: 'openssh-concurrent-deny',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'denied-2',
+      }),
+    ])
+    for (const outcome of denied) {
+      expect(outcome.status).toBe('rejected')
+      if (outcome.status === 'rejected') {
+        expect(String(outcome.reason)).toMatch(/AllowAgentForwarding/)
+      }
+    }
+
+    // 4. Connection drop while auth-agent-req@openssh.com is in flight must NOT be misreported
+    //    as remote AllowAgentForwarding rejection.
+    mode = 'drop'
+    await expect(
+      pool.exec({
+        sessionId: 'openssh-drop',
+        server,
+        allServers: [server],
+        credentials: [agentCred],
+        secrets,
+        command: 'drop-1',
+      }),
+    ).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err)
+      return !/AllowAgentForwarding/i.test(msg)
+    })
   }, 20_000)
 })

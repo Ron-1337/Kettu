@@ -1470,7 +1470,8 @@ export class SshClientPool {
                 reject(new SshExecAbortedError({ remoteStarted: false }))
               } else if (
                 pooled.agentForwardEnabled &&
-                /Unable to request agent forwarding/i.test(err.message)
+                ((err as NodeJS.ErrnoException).code === 'AGENT_FORWARD_REJECTED' ||
+                  /Unable to request agent forwarding/i.test(err.message))
               ) {
                 reject(formatAgentForwardRejectedError(options.server.alias))
               } else {

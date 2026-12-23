@@ -1,24 +1,71 @@
 diff --git a/lib/client.js b/lib/client.js
-index 7291c2ce0b8489975c964ac82f688b59847985e0..ff6052760e6c6e69921a82d57a958520745db19e 100644
+index 7291c2ce0b8489975c964ac82f688b59847985e0..bbbb475f0e75f674b11d516e652c0b47e3b080e4 100644
 --- a/lib/client.js
 +++ b/lib/client.js
-@@ -102,6 +102,7 @@ class Client extends EventEmitter {
+@@ -102,7 +102,10 @@ class Client extends EventEmitter {
      this._forwarding = undefined;
      this._forwardingUnix = undefined;
      this._acceptX11 = undefined;
 +    this._acceptAgentFwd = undefined;
      this._agentFwdEnabled = undefined;
++    this._agentFwdEstablished = undefined;
++    this._agentFwdPending = undefined;
      this._remoteVer = undefined;
  
-@@ -250,6 +251,7 @@ class Client extends EventEmitter {
+     this._protocol = undefined;
+@@ -250,7 +253,10 @@ class Client extends EventEmitter {
      this._forwarding = {};
      this._forwardingUnix = {};
      this._acceptX11 = 0;
 +    this._acceptAgentFwd = 0;
      this._agentFwdEnabled = false;
++    this._agentFwdEstablished = false;
++    this._agentFwdPending = null;
      this._agent = (this.config.agent ? this.config.agent : undefined);
      this._remoteVer = undefined;
-@@ -1798,16 +1800,13 @@ function reqAgentFwd(chan, cb) {
+     let privateKey;
+@@ -827,6 +833,17 @@ class Client extends EventEmitter {
+ 
+       // Simulate error for any channels waiting to be opened
+       this._chanMgr.cleanup(err);
++
++      this._acceptAgentFwd = 0;
++      this._agentFwdEnabled = false;
++      this._agentFwdEstablished = false;
++      if (this._agentFwdPending) {
++        const pending = this._agentFwdPending;
++        this._agentFwdPending = null;
++        const closedErr = new Error('Channel closed while requesting agent forwarding');
++        for (let i = 0; i < pending.length; ++i)
++          pending[i](closedErr);
++      }
+     });
+ 
+     // Begin authentication handling ===========================================
+@@ -1791,36 +1808,109 @@ function reqPty(chan, opts, cb) {
+                              wantReply);
+ }
+ 
++function activateAgentFwdOnChannel(chan) {
++  if (chan._hasAgentFwd)
++    return;
++  chan._hasAgentFwd = true;
++  ++chan._client._acceptAgentFwd;
++  chan._client._agentFwdEnabled = true;
++  chan.once('close', () => {
++    if (chan._client._acceptAgentFwd) {
++      --chan._client._acceptAgentFwd;
++      chan._client._agentFwdEnabled = (chan._client._acceptAgentFwd > 0);
++    }
++  });
++}
++
+ function reqAgentFwd(chan, cb) {
+   const wantReply = (typeof cb === 'function');
++  const client = chan._client;
+ 
+-  if (chan.outgoing.state !== 'open') {
++  if (chan.outgoing.state !== 'open' || chan.incoming.state !== 'open') {
      wantReply && cb(new Error('Channel is not open'));
      return;
    }
@@ -29,31 +76,91 @@ index 7291c2ce0b8489975c964ac82f688b59847985e0..ff6052760e6c6e69921a82d57a958520
    }
  
 -  chan._client._agentFwdEnabled = true;
--
++  // OpenSSH sshd guards session_auth_agent_req() with a connection-wide static flag and keeps
++  // auth_sock_name alive for all subsequent channels on the same connection, replying
++  // SSH_MSG_CHANNEL_FAILURE to any second auth-agent-req@openssh.com with want_reply=1.
++  // Once established on this connection, send want_reply=0 (matching OpenSSH's own mux client
++  // so per-channel servers like Dropbear still receive the request in-order before exec, while
++  // OpenSSH ignores the repeat without failing the channel) and ref-count _acceptAgentFwd per
++  // active exec channel.
++  if (client._agentFwdEstablished) {
++    activateAgentFwdOnChannel(chan);
++    client._protocol.openssh_agentForward(chan.outgoing.id, false);
++    wantReply && cb();
++    return;
++  }
++
++  // Serialize concurrent first-time requests on a fresh connection so a second channel never
++  // races ahead of the initial server AllowAgentForwarding decision or triggers a duplicate
++  // want_reply=1 rejection on OpenSSH.
++  if (client._agentFwdPending !== null) {
++    client._agentFwdPending.push((err) => {
++      if (chan.outgoing.state !== 'open' || chan.incoming.state !== 'open') {
++        wantReply && cb(new Error('Channel is not open'));
++        return;
++      }
++      if (err) {
++        wantReply && cb(err);
++        return;
++      }
++      reqAgentFwd(chan, cb);
++    });
++    return;
++  }
++
++  const pending = [];
++  client._agentFwdPending = pending;
+ 
    chan._callbacks.push((had_err) => {
++    if (client._agentFwdPending === pending)
++      client._agentFwdPending = null;
++
      if (had_err) {
 -      chan._client._agentFwdEnabled = false;
++      const isStillOpen =
++        chan.outgoing.state === 'open'
++        && chan.incoming.state === 'open'
++        && client._sock
++        && isWritable(client._sock);
++
++      let err;
++      if (had_err !== true) {
++        err = had_err;
++      } else if (isStillOpen) {
++        err = new Error('Unable to request agent forwarding');
++        err.code = 'AGENT_FORWARD_REJECTED';
++      } else {
++        err = new Error('Channel closed while requesting agent forwarding');
++      }
++
        if (wantReply) {
-         cb(had_err !== true
-            ? had_err
-@@ -1816,6 +1815,16 @@ function reqAgentFwd(chan, cb) {
+-        cb(had_err !== true
+-           ? had_err
+-           : new Error('Unable to request agent forwarding'));
++        cb(err);
+       }
++      for (let i = 0; i < pending.length; ++i)
++        pending[i](isStillOpen ? err : undefined);
        return;
      }
  
-+    chan._hasAgentFwd = true;
-+    ++chan._client._acceptAgentFwd;
-+    chan._client._agentFwdEnabled = true;
-+    chan.once('close', () => {
-+      if (chan._client._acceptAgentFwd) {
-+        --chan._client._acceptAgentFwd;
-+        chan._client._agentFwdEnabled = (chan._client._acceptAgentFwd > 0);
-+      }
-+    });
++    client._agentFwdEstablished = true;
++    if (chan.outgoing.state === 'open' && chan.incoming.state === 'open')
++      activateAgentFwdOnChannel(chan);
 +
      if (wantReply)
        cb();
++
++    for (let i = 0; i < pending.length; ++i)
++      pending[i]();
    });
-@@ -1993,7 +2002,8 @@ function onCHANNEL_OPEN(self, info) {
+ 
+-  chan._client._protocol.openssh_agentForward(chan.outgoing.id, true);
++  client._protocol.openssh_agentForward(chan.outgoing.id, true);
+ }
+ 
+ function reqShell(chan, cb) {
+@@ -1993,7 +2083,8 @@ function onCHANNEL_OPEN(self, info) {
        }
        break;
      case 'auth-agent@openssh.com':
@@ -63,7 +170,7 @@ index 7291c2ce0b8489975c964ac82f688b59847985e0..ff6052760e6c6e69921a82d57a958520
            && typeof self._agent.getStream === 'function'
            && reserveChannel()) {
          self._agent.getStream((err, stream) => {
-@@ -2001,6 +2011,16 @@ function onCHANNEL_OPEN(self, info) {
+@@ -2001,6 +2092,16 @@ function onCHANNEL_OPEN(self, info) {
              return reject();
  
            const upstream = accept();
