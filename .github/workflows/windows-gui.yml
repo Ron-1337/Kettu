@@ -1,0 +1,39 @@
+name: Windows GUI check
+on:
+  push:
+    branches: [check/windows-gui]
+permissions:
+  contents: read
+jobs:
+  gui:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:only
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+      - name: Press the window's close button
+        shell: bash
+        run: node tools/upgrade-check/close.mjs "$(cygpath -w "$PWD/node_modules/electron/dist/electron.exe")" "$(cygpath -w "$PWD")"
+      - name: Click every page
+        if: always()
+        shell: bash
+        run: |
+          s=0
+          node tools/gui-smoke/run.mjs --app "$(cygpath -w "$PWD/node_modules/electron/dist/electron.exe")" --arg "$(cygpath -w "$PWD")" --locale en --sidebar classic --out out-en || s=1
+          node tools/gui-smoke/run.mjs --app "$(cygpath -w "$PWD/node_modules/electron/dist/electron.exe")" --arg "$(cygpath -w "$PWD")" --locale zh-CN --sidebar activity --out out-zh || s=1
+          exit $s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gui
+          path: |
+            out-en
+            out-zh
