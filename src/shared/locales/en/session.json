@@ -3432,6 +3432,7 @@
       "read": "Read-only",
       "exec": "Read + Exec"
     },
+    "agentForwardBadge": "AGENT",
     "duration": {
       "minutes": "{{minutes}} min",
       "session": "This session"
@@ -3448,6 +3449,7 @@
       "subtitle_one": "{{count}} server on {{host}}",
       "subtitle_other": "{{count}} servers on {{host}}",
       "prodNotice": "Includes production servers. Production commands require approval outside Full access mode.",
+      "agentForwardNotice": "SSH agent forwarding is enabled on marked servers. Commands there can request signatures from your local SSH agent.",
       "durationLabel": "Lease duration",
       "deny": "Deny",
       "allowReadOnly": "Allow read-only",

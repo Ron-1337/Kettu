@@ -5,7 +5,13 @@
 
 import { readFile, stat } from 'node:fs/promises'
 import type { Duplex } from 'node:stream'
-import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import {
+  Client,
+  type ClientChannel,
+  type ConnectConfig,
+  type ExecOptions,
+  type SFTPWrapper,
+} from 'ssh2'
 import {
   classifySshProbeError,
   DEFAULT_SSH_EXEC_TIMEOUT_SEC,
@@ -29,6 +35,9 @@ import {
   CancellableOpenSSHAgent,
   expandHome,
   FilteredOpenSSHAgent,
+  formatAgentForwardRejectedError,
+  forwardOnlyAgentConfig,
+  resolveForwardAgent,
   resolveSshAgentEndpoint,
   SshAgentKeyNotFoundError,
   type ResolvedAgentEndpoint,
@@ -40,6 +49,7 @@ import {
   appendBounded,
   classifyAuthFailureReason,
   classifyUnreachableCause,
+  hostKeyAlgorithm,
   isGitOnlySshBanner,
   isSsh2AuthError,
   looksBinary,
@@ -63,6 +73,7 @@ export {
   type ResolvedAgentEndpoint,
 } from './agent-client'
 export {
+  hostKeyAlgorithm,
   SshExecAbortedError,
   SshHostKeyMismatchError,
   SshUnverifiedHostError,
@@ -95,6 +106,10 @@ interface PooledConnection {
   execHolds: number
   /** The user answered the server to open it, so it outlives the turn and a short pause. */
   signedIn: boolean
+  /** Local SSH agent bound to `leaf` when opt-in agent forwarding is active on this connection. */
+  forwardAgent?: CancellableOpenSSHAgent
+  /** True when `ssh_exec` channels on `leaf` should request OpenSSH agent forwarding. */
+  agentForwardEnabled: boolean
   /** Teardown listeners invoked when the connection closes. */
   onTeardown: Set<() => void>
   tornDown: boolean
@@ -121,14 +136,6 @@ class PoolConnectionRevokedError extends Error {
     super(`SSH connection to "${alias}" was cancelled during disconnect.`)
     this.name = 'PoolConnectionRevokedError'
   }
-}
-
-/** Extracts the SSH algorithm name from the wire-format host key blob (uint32 len + ASCII name). */
-export function hostKeyAlgorithm(keyBuffer: Buffer): string {
-  if (keyBuffer.length < 4) return 'ssh-key'
-  const len = keyBuffer.readUInt32BE(0)
-  if (len <= 0 || len > 64 || 4 + len > keyBuffer.length) return 'ssh-key'
-  return keyBuffer.subarray(4, 4 + len).toString('ascii')
 }
 
 interface ResolvedAuth {
@@ -296,16 +303,22 @@ function connectSingleHop(
     signal?: AbortSignal
     /** Handshake deadline; an SSH agent login keeps its own longer one. */
     readyTimeoutMs?: number
+    /** Optional local agent attached strictly for opt-in `ForwardAgent` on the leaf connection. */
+    forwardAgent?: CancellableOpenSSHAgent | null
     /** Lets the user answer what the server still asks after the saved sign-in. */
     signIn?: { flow: SshSignInFlow; target: ManagedSshServer }
   },
 ): Promise<ConnectOneResult> {
+  const extraForwardAgent =
+    options.forwardAgent && options.forwardAgent !== auth?.agent ? options.forwardAgent : undefined
   if (options.signal?.aborted) {
     auth?.agent?.detach(true)
+    extraForwardAgent?.detach(true)
     return Promise.reject(new PoolConnectionRevokedError(server.alias))
   }
   if (options.requireVerified && !server.hostKey) {
     auth?.agent?.detach(true)
+    extraForwardAgent?.detach(true)
     return Promise.reject(new SshUnverifiedHostError(server))
   }
 
@@ -345,6 +358,7 @@ function connectSingleHop(
       }
       options.signal?.removeEventListener('abort', onAbort)
       auth?.agent?.detach(err !== null)
+      extraForwardAgent?.detach(err !== null)
       if (err) {
         try {
           client.destroy()
@@ -530,6 +544,7 @@ function connectSingleHop(
       username: server.username,
       readyTimeout: baseTimeoutMs,
       ...(authConfig ?? { authHandler: () => false }),
+      ...forwardOnlyAgentConfig(extraForwardAgent, auth?.connectConfig, Boolean(signIn)),
       keepaliveInterval: 20_000,
       keepaliveCountMax: 2,
       hostVerifier: (key: Buffer | string): boolean => {
@@ -1434,7 +1449,10 @@ export class SshClientPool {
         pooled.leaf.once('close', onLeafClose)
 
         try {
-          pooled.leaf.exec(fullCommand, { pty: false }, (err, stream) => {
+          const execOpts: ExecOptions & { agentForward?: boolean } = pooled.agentForwardEnabled
+            ? { pty: false, agentForward: true }
+            : { pty: false }
+          pooled.leaf.exec(fullCommand, execOpts, (err, stream) => {
             if (done) {
               if (!err && stream) {
                 try {
@@ -1450,6 +1468,11 @@ export class SshClientPool {
               cleanup()
               if (options.signal?.aborted) {
                 reject(new SshExecAbortedError({ remoteStarted: false }))
+              } else if (
+                pooled.agentForwardEnabled &&
+                /Unable to request agent forwarding/i.test(err.message)
+              ) {
+                reject(formatAgentForwardRejectedError(options.server.alias))
               } else {
                 reject(err)
               }
@@ -1875,15 +1898,19 @@ export class SshClientPool {
       const credsById = new Map(credentials.filter((c) => !c.deletedAt).map((c) => [c.id, c]))
       const chain = resolveHopChain(server, serversById)
 
+      let leafForwardAgent: CancellableOpenSSHAgent | null = null
       for (let i = 0; i < chain.length; i++) {
         assertNotRevoked()
         const hop = chain[i]!
+        const isLeaf = i === chain.length - 1
         if (!hop.hostKey) {
           throw new SshUnverifiedHostError(hop)
         }
         const auth = await resolveAuth(hop, credsById, secrets, signal)
+        const forwardAgent = isLeaf ? await resolveForwardAgent(hop, auth.agent, signal) : null
         if (pending.revoked || signal.aborted || this.connecting.get(pending.key) !== pending) {
           auth.agent?.detach(true)
+          if (forwardAgent && forwardAgent !== auth.agent) forwardAgent.detach(true)
           throw new PoolConnectionRevokedError(pending.alias)
         }
         const hopSock = sock
@@ -1892,8 +1919,10 @@ export class SshClientPool {
           sock: hopSock,
           requireVerified: true,
           signal,
+          forwardAgent,
           ...(flow ? { signIn: { flow, target: server } } : {}),
         })
+        if (isLeaf) leafForwardAgent = forwardAgent
         opened.push(conn.client)
         conn.client.once('close', () => {
           hopClosedDuringSetup = true
@@ -1920,6 +1949,7 @@ export class SshClientPool {
         existing.forwardHolds += pending.forwardHolds
         existing.execHolds += pending.execHolds
         pending.settled = true
+        leafForwardAgent?.detach(true)
         destroyOpened()
         this.scheduleIdleIfUnused(existing)
         return existing
@@ -1939,6 +1969,8 @@ export class SshClientPool {
         forwardHolds: pending.forwardHolds,
         execHolds: pending.execHolds,
         signedIn: flow?.answered === true,
+        ...(leafForwardAgent ? { forwardAgent: leafForwardAgent } : {}),
+        agentForwardEnabled: leafForwardAgent !== null,
         onTeardown: new Set(),
         tornDown: false,
       }
@@ -2022,6 +2054,7 @@ export class SshClientPool {
       clearTimeout(entry.idleTimer)
       entry.idleTimer = null
     }
+    entry.forwardAgent?.detach(true)
     const callbacks = [...entry.onTeardown]
     entry.onTeardown.clear()
     for (const cb of callbacks) {

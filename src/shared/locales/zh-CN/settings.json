@@ -5176,7 +5176,8 @@
       "readyChecked": "可用 · {{when}}检测"
     },
     "badges": {
-      "production": "生产"
+      "production": "生产",
+      "agentForward": "Agent 转发"
     },
     "row": {
       "via": "经 {{jump}}",
@@ -5410,7 +5411,7 @@
     },
     "more": {
       "title": "更多选项",
-      "summary": "跳板机、分组、生产环境",
+      "summary": "跳板机、分组、生产环境、Agent 转发",
       "jump": "跳板机",
       "direct": "直连",
       "jumpHint": "经列表里的另一台服务器，最多 {{count}} 跳。",
@@ -5419,7 +5420,9 @@
       "newGroup": "新建分组…",
       "newGroupPlaceholder": "分组名",
       "production": "生产环境",
-      "productionHint": "智能体每条命令都要先问你，只读命令也一样"
+      "productionHint": "智能体每条命令都要先问你，只读命令也一样",
+      "agentForward": "转发 SSH Agent",
+      "agentForwardHint": "将本机 SSH Agent（SSH_AUTH_SOCK）转发给此服务器上的命令（如免密 sudo 或远程 Git）。仅对信任的服务器开启。"
     },
     "editDialog": {
       "title": "编辑 {{name}}",

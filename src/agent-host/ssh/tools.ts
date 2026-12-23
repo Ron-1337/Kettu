@@ -537,6 +537,7 @@ function formatListedServer(item: {
   groups: readonly string[]
   tier: string
   note: string
+  agentForward: boolean
   fingerprintVerified: boolean
   activeLease: { leaseId: string; level: string; expiresAt: number | null } | null
 }): string {
@@ -544,6 +545,7 @@ function formatListedServer(item: {
   if (item.name !== item.alias) parts.push(`name=${JSON.stringify(item.name)}`)
   parts.push(`tier=${item.tier}`)
   if (item.groups.length > 0) parts.push(`groups=${item.groups.join(',')}`)
+  if (item.agentForward) parts.push('agentForward=on')
   parts.push(`fingerprint=${item.fingerprintVerified ? 'verified' : 'unverified'}`)
   if (item.activeLease) {
     const expiry =
@@ -696,6 +698,7 @@ function toEntryTargets(
       endpoint: formatEndpoint(s),
       tier: s.tier,
       ...(jumpAlias ? { jumpAlias } : {}),
+      ...(s.agentForward ? { agentForward: true } : {}),
     }
   })
 }
@@ -1074,6 +1077,7 @@ export class SshTools {
         note: s.note,
         username: s.username,
         port: s.port,
+        agentForward: s.agentForward === true,
         fingerprintVerified:
           Boolean(s.hostKey) ||
           (serverSignInMode(s) === 'ssh_config' && s.lastCheck?.status === 'ready'),

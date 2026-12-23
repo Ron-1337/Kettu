@@ -127,6 +127,12 @@ export interface SystemSshTransportOptions {
 const POST_LAUNCH_DISCONNECT_RE =
   /client_loop:\s*send disconnect|Broken pipe|Connection to .+ closed by remote host|Shared connection to .+ closed/i
 
+/** Returns SSH base flags with `-a` replaced by `ForwardAgent=yes` only when opt-in forwarding is enabled. */
+function sshBaseOptions(agentForward: boolean): string[] {
+  if (!agentForward) return SSH_BASE_OPTIONS
+  return SSH_BASE_OPTIONS.flatMap((opt) => (opt === '-a' ? ['-o', 'ForwardAgent=yes'] : [opt]))
+}
+
 /** Extracts an OpenSSH `SHA256:...` fingerprint printed in stderr when available. */
 function extractStderrFingerprint(stderr: string): string | undefined {
   const match = /SHA256:[A-Za-z0-9+/]{40,46}/.exec(stderr)
@@ -379,6 +385,7 @@ export class SystemSshTransport implements SshTransport {
         forwardHolds: 0,
         execHolds: pending.execHolds,
         master: null,
+        agentMasterStarted: false,
         signingIn: null,
         signInFailure: null,
         onTeardown: new Set(),
@@ -540,6 +547,7 @@ export class SystemSshTransport implements SshTransport {
       kh = await this.prepareKnownHosts(info, runtimeDir)
       checkPreLaunch()
 
+      const agentForward = options.server.agentForward === true
       const fullCommand = options.cwd
         ? `cd ${quotePosix(options.cwd)} && (${options.command})`
         : options.command
@@ -547,7 +555,7 @@ export class SystemSshTransport implements SshTransport {
       const args = [
         ...this.program.args,
         ...this.configArgs(),
-        ...SSH_BASE_OPTIONS,
+        ...sshBaseOptions(agentForward),
         ...this.controlArgsFor(entry),
         '-o',
         'StrictHostKeyChecking=yes',
@@ -559,6 +567,10 @@ export class SystemSshTransport implements SshTransport {
         options.server.alias,
         fullCommand,
       ]
+
+      if (agentForward && this.supportsControlMaster && entry.controlPath) {
+        entry.agentMasterStarted = true
+      }
 
       const run = await this.signIns.runSignedIn(
         args,
@@ -698,11 +710,15 @@ export class SystemSshTransport implements SshTransport {
       kh = await this.prepareKnownHosts(info, runtimeDir)
       checkPreLaunch()
 
+      // Never let a read-only `-a` call spawn the ControlMaster ahead of `exec` when this server
+      // opts into agent forwarding, because OpenSSH mux masters started with `-a` refuse forwarding.
+      const reuseControl =
+        options.server.agentForward !== true || entry.master !== null || entry.agentMasterStarted
       const args = [
         ...this.program.args,
         ...this.configArgs(),
         ...SSH_BASE_OPTIONS,
-        ...this.controlArgsFor(entry),
+        ...this.controlArgsFor(reuseControl ? entry : null),
         '-o',
         'StrictHostKeyChecking=yes',
         '-o',
@@ -843,11 +859,14 @@ export class SystemSshTransport implements SshTransport {
       checkPreLaunch()
 
       // Verify connectivity, host key, and auth before binding the local listening port.
+      // Avoid creating a `-a` ControlMaster ahead of `exec` when agent forwarding is enabled.
+      const reuseControl =
+        options.server.agentForward !== true || entry.master !== null || entry.agentMasterStarted
       const warmupArgs = [
         ...this.program.args,
         ...this.configArgs(),
         ...SSH_BASE_OPTIONS,
-        ...this.controlArgsFor(entry),
+        ...this.controlArgsFor(reuseControl ? entry : null),
         '-o',
         'StrictHostKeyChecking=yes',
         '-o',
@@ -905,13 +924,17 @@ export class SystemSshTransport implements SshTransport {
             return
           }
           const target = formatForwardTarget(remoteHost, remotePort)
+          const reuseStreamControl =
+            options.server.agentForward !== true ||
+            entry.master !== null ||
+            entry.agentMasterStarted
           const child = spawn(
             this.program.command,
             [
               ...this.program.args,
               ...this.configArgs(),
               ...SSH_BASE_OPTIONS,
-              ...this.controlArgsFor(entry),
+              ...this.controlArgsFor(reuseStreamControl ? entry : null),
               '-o',
               'StrictHostKeyChecking=yes',
               '-o',

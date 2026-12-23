@@ -215,6 +215,8 @@ export interface ManagedSshServer {
   configFile?: string
   jumpServerId?: string
   credentialId?: string
+  /** Opt-in SSH Agent Forwarding (`ForwardAgent`) for `ssh_exec` on this server (default off). */
+  agentForward?: boolean
   hostKey?: SshHostKey
   /** Last detected remote OS family and label from a check. */
   remoteOs?: SshRemoteOsFamily
@@ -404,6 +406,7 @@ export interface SshServerUpsertInput {
   configFile?: string | null
   jumpServerId?: string | null
   credentialId?: string | null
+  agentForward?: boolean
 }
 
 export interface SshCredentialUpsertInput {
@@ -427,6 +430,7 @@ export interface SshBulkUpdatePatch {
   tier?: SshServerTier
   signIn?: SshSignInMode
   credentialId?: string | null
+  agentForward?: boolean
 }
 
 export interface SshBatchImportOptions {

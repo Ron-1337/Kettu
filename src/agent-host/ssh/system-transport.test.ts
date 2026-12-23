@@ -1476,4 +1476,112 @@ describe('SystemSshTransport and SSH problem classification', () => {
       await fallbackTransport.flushTeardowns()
     }
   })
+
+  it('passes ForwardAgent=yes only for exec on opted-in ssh_config servers and keeps -a on probe, readFile, and port forwards', async () => {
+    const userKh = path.join(dir, 'known_hosts')
+    await writeFile(userKh, `10.0.1.11 ssh-ed25519 ${FAKE_PUBKEY_B64}\n`)
+
+    const transport = new SystemSshTransport({
+      dataPath: dir,
+      controlDir: path.join(dir, 'ctrl'),
+      program: fakeProgram('ok'),
+      resolve: makeResolver(userKh),
+      home: dir,
+      platform: 'linux',
+    })
+    const secrets: SshSecretsPush = { byId: {}, plainText: false }
+    const defaultServer = makeServer({ id: 'cfg-off', alias: 'cfg-off' })
+    const optInServer = makeServer({ id: 'cfg-on', alias: 'cfg-on', agentForward: true })
+
+    try {
+      // 1. Default off: exec keeps `-a` and never enables ForwardAgent.
+      await transport.exec({
+        sessionId: 's-af-off',
+        server: defaultServer,
+        allServers: [defaultServer],
+        credentials: [],
+        secrets,
+        command: 'echo off',
+      })
+      let calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+
+      // 2. Opt-in server: probe keeps `-a`.
+      await writeFile(logFile, '')
+      const probed = await transport.probe(optInServer)
+      expect(probed.status).toBe('verified')
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+
+      // 3. Opt-in server: readFile before exec keeps `-a` AND uses ControlMaster=no so it never
+      //    spawns a `-a` ControlMaster socket ahead of exec.
+      await writeFile(logFile, '')
+      const readTransport = new SystemSshTransport({
+        dataPath: dir,
+        controlDir: path.join(dir, 'ctrl-rf'),
+        program: fakeProgram('read_file_text'),
+        resolve: makeResolver(userKh),
+        home: dir,
+        platform: 'linux',
+      })
+      try {
+        const fileRes = await readTransport.readFile({
+          sessionId: 's-af-order',
+          server: optInServer,
+          allServers: [optInServer],
+          credentials: [],
+          secrets,
+          remotePath: '/etc/hosts',
+        })
+        expect(fileRes.content).toContain('line1')
+        calls = await readLoggedCalls()
+        expect(calls).toHaveLength(1)
+        expect(calls[0]).toContain('-a')
+        expect(calls[0]).not.toContain('ForwardAgent=yes')
+        expect(calls[0]).toContain('ControlMaster=no')
+      } finally {
+        readTransport.disconnectAll()
+        await readTransport.flushTeardowns()
+      }
+
+      // 4. Opt-in server: exec passes `-o ForwardAgent=yes` and omits `-a`, with ControlMaster=auto.
+      await writeFile(logFile, '')
+      await transport.exec({
+        sessionId: 's-af-on',
+        server: optInServer,
+        allServers: [optInServer],
+        credentials: [],
+        secrets,
+        command: 'sudo -n true',
+      })
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).not.toContain('-a')
+      expect(calls[0]).toContain('ForwardAgent=yes')
+      expect(calls[0]).toContain('ControlMaster=auto')
+
+      // 5. Opt-in server: port-forward warmup keeps `-a` and never enables ForwardAgent.
+      await writeFile(logFile, '')
+      const lease = await transport.acquireForForward({
+        sessionId: 's-af-fwd',
+        server: optInServer,
+        allServers: [optInServer],
+        credentials: [],
+        secrets,
+      })
+      lease.release()
+      calls = await readLoggedCalls()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toContain('-a')
+      expect(calls[0]).not.toContain('ForwardAgent=yes')
+      expect(calls[0]).toContain('ControlMaster=no')
+    } finally {
+      transport.disconnectAll()
+      await transport.flushTeardowns()
+    }
+  })
 })

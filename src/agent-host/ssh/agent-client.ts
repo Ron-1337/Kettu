@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { posix as posixPath } from 'node:path'
 import type { Duplex } from 'node:stream'
+import type { AuthenticationType, ConnectConfig } from 'ssh2'
 import {
   OpenSSHAgent,
   utils as sshUtils,
@@ -14,6 +15,7 @@ import {
 } from 'ssh2'
 import {
   normalizeSshAgentSocketPath,
+  type ManagedSshServer,
   type SshAgentProvider,
   type SshCredentialMeta,
 } from '@shared/ssh-vault'
@@ -245,4 +247,51 @@ export class FilteredOpenSSHAgent extends CancellableOpenSSHAgent {
       cb(null, matched)
     })
   }
+}
+
+/**
+ * Resolves the local SSH agent used for opt-in `ForwardAgent` on a leaf connection.
+ * Reuses the server's `ssh_agent` credential client when present; otherwise falls back to the
+ * host's system agent (`SSH_AUTH_SOCK` / Windows OpenSSH pipe), returning `null` when unavailable
+ * so ordinary commands and SFTP reads continue to work (matching OpenSSH `ssh -A`).
+ */
+export async function resolveForwardAgent(
+  server: Pick<ManagedSshServer, 'alias' | 'agentForward'>,
+  authAgent: CancellableOpenSSHAgent | undefined,
+  signal?: AbortSignal,
+): Promise<CancellableOpenSSHAgent | null> {
+  if (server.agentForward !== true) return null
+  if (authAgent) return authAgent
+  try {
+    const info = await resolveSshAgentEndpoint({
+      name: server.alias,
+      agentProvider: 'system',
+    })
+    return new CancellableOpenSSHAgent(info.endpoint, signal)
+  } catch {
+    return null
+  }
+}
+
+export function formatAgentForwardRejectedError(alias: string): Error {
+  return new Error(
+    `SSH agent forwarding was rejected by "${alias}". Enable AllowAgentForwarding on the remote sshd or turn off Forward SSH agent for this server in Settings.`,
+  )
+}
+
+/**
+ * Attaches a forwarding-only local agent to an ssh2 `ConnectConfig` without allowing ssh2's
+ * default auth handler to attempt agent authentication on non-agent credentials.
+ */
+export function forwardOnlyAgentConfig(
+  forwardAgent: CancellableOpenSSHAgent | undefined,
+  authConnectConfig: Partial<ConnectConfig> | undefined,
+  hasInteractiveSignIn: boolean,
+): Partial<ConnectConfig> {
+  if (!forwardAgent || !authConnectConfig) return {}
+  if (hasInteractiveSignIn) return { agent: forwardAgent }
+  const allowedMethods: AuthenticationType[] = ['none']
+  if (authConnectConfig.password !== undefined) allowedMethods.push('password')
+  if (authConnectConfig.privateKey !== undefined) allowedMethods.push('publickey')
+  return { agent: forwardAgent, authHandler: allowedMethods }
 }

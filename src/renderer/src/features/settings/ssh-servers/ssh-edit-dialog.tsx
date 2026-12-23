@@ -173,8 +173,9 @@ function SshEditDialogBody({
   const [jumpServerId, setJumpServerId] = useState(server.jumpServerId ?? '')
   const [group, setGroup] = useState(server.groups[0] ?? '')
   const [production, setProduction] = useState(server.tier === 'production')
+  const [agentForward, setAgentForward] = useState(server.agentForward === true)
   const nonDefault = Boolean(
-    server.jumpServerId || server.groups[0] || server.tier === 'production',
+    server.jumpServerId || server.groups[0] || server.tier === 'production' || server.agentForward,
   )
   const [moreOpen, setMoreOpen] = useState(nonDefault)
   const [saving, setSaving] = useState(false)
@@ -272,6 +273,7 @@ function SshEditDialogBody({
         groups: group ? [group, ...server.groups.slice(1).filter((g) => g !== group)] : [],
         tier: production ? 'production' : 'standard',
         jumpServerId: jumpServerId || null,
+        agentForward,
         note: server.note,
         ...(toConfig
           ? { signIn: 'ssh_config' as const, credentialId: null }
@@ -569,6 +571,8 @@ function SshEditDialogBody({
             onGroupChange={setGroup}
             production={production}
             onProductionChange={setProduction}
+            agentForward={agentForward}
+            onAgentForwardChange={setAgentForward}
             disabled={saving}
           >
             <div className="ss-field">

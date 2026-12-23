@@ -1,0 +1,82 @@
+diff --git a/lib/client.js b/lib/client.js
+index 7291c2ce0b8489975c964ac82f688b59847985e0..ff6052760e6c6e69921a82d57a958520745db19e 100644
+--- a/lib/client.js
++++ b/lib/client.js
+@@ -102,6 +102,7 @@ class Client extends EventEmitter {
+     this._forwarding = undefined;
+     this._forwardingUnix = undefined;
+     this._acceptX11 = undefined;
++    this._acceptAgentFwd = undefined;
+     this._agentFwdEnabled = undefined;
+     this._remoteVer = undefined;
+ 
+@@ -250,6 +251,7 @@ class Client extends EventEmitter {
+     this._forwarding = {};
+     this._forwardingUnix = {};
+     this._acceptX11 = 0;
++    this._acceptAgentFwd = 0;
+     this._agentFwdEnabled = false;
+     this._agent = (this.config.agent ? this.config.agent : undefined);
+     this._remoteVer = undefined;
+@@ -1798,16 +1800,13 @@ function reqAgentFwd(chan, cb) {
+     wantReply && cb(new Error('Channel is not open'));
+     return;
+   }
+-  if (chan._client._agentFwdEnabled) {
++  if (chan._hasAgentFwd) {
+     wantReply && cb(false);
+     return;
+   }
+ 
+-  chan._client._agentFwdEnabled = true;
+-
+   chan._callbacks.push((had_err) => {
+     if (had_err) {
+-      chan._client._agentFwdEnabled = false;
+       if (wantReply) {
+         cb(had_err !== true
+            ? had_err
+@@ -1816,6 +1815,16 @@ function reqAgentFwd(chan, cb) {
+       return;
+     }
+ 
++    chan._hasAgentFwd = true;
++    ++chan._client._acceptAgentFwd;
++    chan._client._agentFwdEnabled = true;
++    chan.once('close', () => {
++      if (chan._client._acceptAgentFwd) {
++        --chan._client._acceptAgentFwd;
++        chan._client._agentFwdEnabled = (chan._client._acceptAgentFwd > 0);
++      }
++    });
++
+     if (wantReply)
+       cb();
+   });
+@@ -1993,7 +2002,8 @@ function onCHANNEL_OPEN(self, info) {
+       }
+       break;
+     case 'auth-agent@openssh.com':
+-      if (self._agentFwdEnabled
++      if (self._acceptAgentFwd !== 0
++          && self._agent
+           && typeof self._agent.getStream === 'function'
+           && reserveChannel()) {
+         self._agent.getStream((err, stream) => {
+@@ -2001,6 +2011,16 @@ function onCHANNEL_OPEN(self, info) {
+             return reject();
+ 
+           const upstream = accept();
++          upstream.on('error', () => {
++            try {
++              stream.destroy();
++            } catch {}
++          });
++          stream.on('error', () => {
++            try {
++              upstream.destroy();
++            } catch {}
++          });
+           upstream.pipe(stream).pipe(upstream);
+         });
+         return;

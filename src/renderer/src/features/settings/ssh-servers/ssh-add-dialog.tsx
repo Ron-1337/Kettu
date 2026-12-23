@@ -414,6 +414,7 @@ function SshAddDialogBody({
         groups: draft.group ? [draft.group] : [],
         tier: draft.production ? 'production' : 'standard',
         jumpServerId: draft.jumpServerId || null,
+        ...(draft.agentForward ? { agentForward: true } : {}),
         source: 'manual',
         signIn: 'credential',
         credentialId: applied.credentialId ?? null,
@@ -811,6 +812,8 @@ function SshAddDialogBody({
           onGroupChange={(group) => setDraft({ group })}
           production={draft.production}
           onProductionChange={(production) => setDraft({ production })}
+          agentForward={draft.agentForward}
+          onAgentForwardChange={(agentForward) => setDraft({ agentForward })}
           disabled={connecting}
         />
       </div>

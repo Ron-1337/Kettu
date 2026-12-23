@@ -172,6 +172,14 @@ export interface SshTransport {
   disconnectAll(): number
 }
 
+/** Extracts the SSH algorithm name from the wire-format host key blob (uint32 len + ASCII name). */
+export function hostKeyAlgorithm(keyBuffer: Buffer): string {
+  if (keyBuffer.length < 4) return 'ssh-key'
+  const len = keyBuffer.readUInt32BE(0)
+  if (len <= 0 || len > 64 || 4 + len > keyBuffer.length) return 'ssh-key'
+  return keyBuffer.subarray(4, 4 + len).toString('ascii')
+}
+
 export function appendBounded(
   chunks: Buffer[],
   currentBytes: number,

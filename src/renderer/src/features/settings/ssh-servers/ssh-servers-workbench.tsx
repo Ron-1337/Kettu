@@ -1062,6 +1062,9 @@ function ServerRow({
                 {server.tier === 'production' && (
                   <span className="ss-prod">{t('sshServers.badges.production')}</span>
                 )}
+                {server.agentForward && (
+                  <span className="ss-agent-fwd">{t('sshServers.badges.agentForward')}</span>
+                )}
                 {justAdded && <span className="ss-just">{t('sshServers.list.justAdded')}</span>}
               </span>
             </b>

@@ -1453,5 +1453,98 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       expect(snap.credentials).toEqual([])
       expect(secrets.get(shared.id)).toBeUndefined()
     })
+
+    it('defaults agentForward to off, persists opt-in toggles, preserves on partial edits, and rejects non-booleans', async () => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-agent-fwd'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-agent-fwd'),
+      })
+
+      // 1. New servers and imported ssh_config servers always default to agentForward off.
+      const created = await vault.upsertServer({
+        alias: 'app-node',
+        host: '10.0.2.10',
+        username: 'deploy',
+        tier: 'standard',
+      })
+      expect(created.agentForward).toBeUndefined()
+
+      const { imported } = await vault.importServers([
+        {
+          alias: 'cfg-node',
+          host: '10.0.2.11',
+          port: 22,
+          username: 'ops',
+          groups: [],
+          tier: 'standard',
+          source: 'ssh_config',
+        },
+      ])
+      expect(imported[0]?.agentForward).toBeUndefined()
+
+      // 2. Enabling agentForward persists across reload, and omitted agentForward preserves it.
+      const enabled = await vault.upsertServer({
+        id: created.id,
+        alias: created.alias,
+        host: created.host,
+        username: created.username,
+        tier: created.tier,
+        agentForward: true,
+      })
+      expect(enabled.agentForward).toBe(true)
+
+      const preserved = await vault.upsertServer({
+        id: created.id,
+        alias: created.alias,
+        host: created.host,
+        username: created.username,
+        tier: 'production',
+      })
+      expect(preserved.agentForward).toBe(true)
+
+      const reloaded = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-agent-fwd-reload'),
+      })
+      expect(reloaded.snapshot().servers.find((s) => s.id === created.id)?.agentForward).toBe(true)
+
+      // 3. Disabling clears the persisted field, bulkUpdateServers toggles it, and non-booleans throw.
+      const disabled = await reloaded.upsertServer({
+        id: created.id,
+        alias: created.alias,
+        host: created.host,
+        username: created.username,
+        tier: 'production',
+        agentForward: false,
+      })
+      expect(disabled.agentForward).toBeUndefined()
+
+      await reloaded.bulkUpdateServers([created.id], { agentForward: true })
+      expect(reloaded.snapshot().servers.find((s) => s.id === created.id)?.agentForward).toBe(true)
+      await reloaded.bulkUpdateServers([created.id], { agentForward: false })
+      expect(
+        reloaded.snapshot().servers.find((s) => s.id === created.id)?.agentForward,
+      ).toBeUndefined()
+
+      await expect(
+        reloaded.upsertServer({
+          alias: 'bad-flag',
+          host: '10.0.2.12',
+          username: 'ops',
+          tier: 'standard',
+          agentForward: 'yes' as unknown as boolean,
+        }),
+      ).rejects.toThrow(TypeError)
+    })
   })
 })

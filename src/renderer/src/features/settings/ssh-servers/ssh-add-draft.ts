@@ -14,6 +14,7 @@ export interface SshAddFormDraft {
   jumpServerId: string
   group: string
   production: boolean
+  agentForward: boolean
   pasteMode: boolean
   pasteText: string
   pasteLogin: SshLoginDraft
@@ -30,6 +31,7 @@ export function emptyAddDraft(): SshAddFormDraft {
     jumpServerId: '',
     group: '',
     production: false,
+    agentForward: false,
     pasteMode: false,
     pasteText: '',
     pasteLogin: emptyLoginDraft(),

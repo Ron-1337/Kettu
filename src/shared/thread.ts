@@ -2844,6 +2844,7 @@ export interface SshEntryTarget {
   endpoint: string
   tier: SshServerTier
   jumpAlias?: string
+  agentForward?: boolean
 }
 
 export type SshAccessOutcome =

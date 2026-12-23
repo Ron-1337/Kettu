@@ -95,6 +95,8 @@ function SshAccessCard({
   }
 
   const hasProduction = entry.targets.some((target) => target.tier === 'production')
+  const hasAgentForward =
+    entry.requestedLevel === 'exec' && entry.targets.some((target) => target.agentForward)
   const shownTargets = expanded ? entry.targets : entry.targets.slice(0, COLLAPSED_TARGETS)
   const hiddenCount = Math.max(0, entry.targets.length - shownTargets.length)
   const disabled = answering !== null || away
@@ -192,6 +194,11 @@ function SshAccessCard({
                         PROD
                       </span>
                     )}
+                    {target.agentForward && (
+                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--warning)">
+                        {t('ssh.agentForwardBadge')}
+                      </span>
+                    )}
                   </span>
                 ))}
               </div>
@@ -224,6 +231,18 @@ function SshAccessCard({
                   className="mt-0.5 shrink-0"
                 />
                 <span>{t('ssh.access.prodNotice')}</span>
+              </div>
+            )}
+
+            {hasAgentForward && (
+              <div className="flex items-start gap-2 rounded-xl border border-border-subtle bg-(--warning-tint) px-3 py-2 text-[calc(12px*var(--ui-scale))] text-(--warning)">
+                <HugeiconsIcon
+                  icon={Shield01Icon}
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                />
+                <span>{t('ssh.access.agentForwardNotice')}</span>
               </div>
             )}
           </div>

@@ -99,6 +99,11 @@ async function startMockSshd(options: {
     rejectExec: () => void,
     client: import('ssh2').Connection,
   ) => boolean
+  onAuthAgent?: (
+    accept: (() => void) | undefined,
+    reject: (() => void) | undefined,
+    client: import('ssh2').Connection,
+  ) => void
   files?: Record<string, string>
   dropSftpOnRead?: boolean
 }): Promise<MockSshd> {
@@ -211,6 +216,11 @@ async function startMockSshd(options: {
       }
       client.on('session', (accept) => {
         const session = accept()
+        if (options.onAuthAgent) {
+          session.on('auth-agent', (acceptAgent, rejectAgent) => {
+            options.onAuthAgent?.(acceptAgent, rejectAgent, client)
+          })
+        }
         session.on('exec', (acceptExec, rejectExec, info) => {
           if (options.onExecRequest?.(info.command, acceptExec, rejectExec, client)) {
             return
@@ -2725,5 +2735,308 @@ describe('SshClientPool in-flight handshake cancellation', () => {
     } finally {
       tools.disconnectAll()
     }
+  }, 20_000)
+
+  it('enforces opt-in SSH agent forwarding per exec channel across pooled connections, jump hosts, and non-agent credentials', async () => {
+    const hostKey = generateRsaPem()
+    const { key: agentKey } = generateEd25519Key()
+    const dir = await mkdtemp(join(tmpdir(), 'kettu-agent-fwd-'))
+    const agentSocketPath =
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\kettu-test-agent-fwd-${randomUUID()}`
+        : join(dir, 'agent.sock')
+
+    const agentSockets = new Set<Socket>()
+    const agent = createServer((socket) => {
+      agentSockets.add(socket)
+      socket.on('close', () => agentSockets.delete(socket))
+      const protocol = new AgentProtocol(false)
+      socket.pipe(protocol).pipe(socket)
+      protocol.on('identities', (req) => {
+        protocol.getIdentitiesReply(req, [agentKey])
+      })
+      protocol.on('sign', (req, pubKey, data, options) => {
+        if (!agentKey.getPublicSSH().equals(pubKey.getPublicSSH())) {
+          protocol.failureReply(req)
+          return
+        }
+        const sig = agentKey.sign(data, options.hash)
+        if (sig instanceof Error) {
+          protocol.failureReply(req)
+          return
+        }
+        protocol.signReply(req, sig)
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      agent.once('error', reject)
+      agent.listen(agentSocketPath, resolve)
+    })
+    closers.push(async () => {
+      await new Promise<void>((resolve) => {
+        for (const sock of agentSockets) sock.destroy()
+        agent.close(() => resolve())
+      })
+      await rm(dir, { recursive: true, force: true })
+    })
+
+    let targetAgentRequests = 0
+    let rejectTargetAgent = false
+    const targetAuthMethods: string[] = []
+    const targetSshd = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'deploy',
+      allowedKey: agentKey,
+      files: { '/etc/hostname': 'target-host\n' },
+      onAuthAttempt: (method) => targetAuthMethods.push(method),
+      onAuthAgent: (accept, reject) => {
+        targetAgentRequests++
+        if (rejectTargetAgent) reject?.()
+        else accept?.()
+      },
+      execHandler: (cmd) => ({ code: 0, stdout: `target:${cmd}\n` }),
+    })
+    closers.push(() => targetSshd.close())
+
+    let jumpAgentRequests = 0
+    const jumpSshd = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'jump',
+      allowedKey: agentKey,
+      allowTcpipForward: true,
+      onAuthAgent: (accept) => {
+        jumpAgentRequests++
+        accept?.()
+      },
+      execHandler: () => ({ code: 0, stdout: 'jump\n' }),
+    })
+    closers.push(() => jumpSshd.close())
+
+    let pwAgentRequests = 0
+    const pwAuthMethods: string[] = []
+    const pwSshd = await startMockSshd({
+      hostKeyPem: hostKey.privateKey,
+      allowedUser: 'ops',
+      allowedPassword: 'pw-secret',
+      onAuthAttempt: (method) => pwAuthMethods.push(method),
+      onAuthAgent: (accept) => {
+        pwAgentRequests++
+        accept?.()
+      },
+      execHandler: (cmd) => ({ code: 0, stdout: `pw:${cmd}\n` }),
+    })
+    closers.push(() => pwSshd.close())
+
+    const pool = new SshClientPool()
+    closers.push(async () => {
+      pool.disconnectAll()
+    })
+
+    const agentCred: SshCredentialMeta = {
+      id: 'cred-agent-fwd',
+      name: 'Local Agent',
+      authType: 'ssh_agent',
+      agentProvider: 'custom',
+      agentSocketPath,
+      updatedAt: 1,
+    }
+    const pwCred: SshCredentialMeta = {
+      id: 'cred-pw-fwd',
+      name: 'Password Login',
+      authType: 'managed_password',
+      updatedAt: 1,
+    }
+    const secrets: SshSecretsPush = {
+      byId: { 'cred-pw-fwd': { password: 'pw-secret' } },
+      plainText: false,
+    }
+
+    const jumpServer: ManagedSshServer = {
+      id: 'jump-fwd',
+      alias: 'jump-fwd',
+      host: '127.0.0.1',
+      port: jumpSshd.port,
+      username: 'jump',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: agentCred.id,
+      agentForward: true,
+      hostKey: { algorithm: jumpSshd.algorithm, fingerprint: jumpSshd.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+    const targetDefaultOff: ManagedSshServer = {
+      id: 'target-off',
+      alias: 'target-off',
+      host: '127.0.0.1',
+      port: targetSshd.port,
+      username: 'deploy',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: agentCred.id,
+      hostKey: {
+        algorithm: targetSshd.algorithm,
+        fingerprint: targetSshd.fingerprint,
+        verifiedAt: 1,
+      },
+      updatedAt: 1,
+    }
+    const targetOptIn: ManagedSshServer = {
+      ...targetDefaultOff,
+      id: 'target-on',
+      alias: 'target-on',
+      jumpServerId: jumpServer.id,
+      agentForward: true,
+    }
+    const pwServer: ManagedSshServer = {
+      id: 'pw-on',
+      alias: 'pw-on',
+      host: '127.0.0.1',
+      port: pwSshd.port,
+      username: 'ops',
+      groups: [],
+      tier: 'standard',
+      note: '',
+      credentialId: pwCred.id,
+      agentForward: true,
+      hostKey: { algorithm: pwSshd.algorithm, fingerprint: pwSshd.fingerprint, verifiedAt: 1 },
+      updatedAt: 1,
+    }
+
+    // 1. Default off: exec never requests auth-agent-req@openssh.com even when authenticated by agent.
+    await expect(
+      pool.exec({
+        sessionId: 'fwd-s1',
+        server: targetDefaultOff,
+        allServers: [targetDefaultOff],
+        credentials: [agentCred],
+        secrets,
+        command: 'echo off',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'target:echo off\n' })
+    expect(targetAgentRequests).toBe(0)
+
+    // 2. Opt-in on behind jump host: probe & SFTP readFile never request forwarding; BOTH 1st and 2nd
+    //    pooled execs send auth-agent-req@openssh.com to the leaf, and NEVER to the jump hop.
+    const probeRes = await probeManagedSshServer(
+      targetOptIn,
+      [jumpServer, targetOptIn],
+      [agentCred],
+      secrets,
+    )
+    expect(probeRes.status).toBe('verified')
+    expect(targetAgentRequests).toBe(0)
+    expect(jumpAgentRequests).toBe(0)
+
+    const readRes = await pool.readFile({
+      sessionId: 'fwd-s2',
+      server: targetOptIn,
+      allServers: [jumpServer, targetOptIn],
+      credentials: [agentCred],
+      secrets,
+      remotePath: '/etc/hostname',
+    })
+    expect(readRes.content).toBe('target-host\n')
+    expect(targetAgentRequests).toBe(0)
+    expect(jumpAgentRequests).toBe(0)
+
+    await expect(
+      pool.exec({
+        sessionId: 'fwd-s2',
+        server: targetOptIn,
+        allServers: [jumpServer, targetOptIn],
+        credentials: [agentCred],
+        secrets,
+        command: 'sudo -n true',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'target:sudo -n true\n' })
+    await expect(
+      pool.exec({
+        sessionId: 'fwd-s2',
+        server: targetOptIn,
+        allServers: [jumpServer, targetOptIn],
+        credentials: [agentCred],
+        secrets,
+        command: 'git fetch',
+      }),
+    ).resolves.toMatchObject({ exitCode: 0, stdout: 'target:git fetch\n' })
+    // Both sequential exec calls on the reused pooled connection sent auth-agent-req@openssh.com.
+    expect(targetAgentRequests).toBe(2)
+    expect(jumpAgentRequests).toBe(0)
+
+    // 3. Remote sshd rejecting auth-agent-req@openssh.com surfaces an actionable error.
+    rejectTargetAgent = true
+    await expect(
+      pool.exec({
+        sessionId: 'fwd-s2',
+        server: targetOptIn,
+        allServers: [jumpServer, targetOptIn],
+        credentials: [agentCred],
+        secrets,
+        command: 'echo rejected',
+      }),
+    ).rejects.toThrow(/AllowAgentForwarding/)
+    rejectTargetAgent = false
+
+    // 4. Non-agent credential (managed_password) + agentForward: login uses password ONLY (never
+    //    tries publickey/agent auth), while exec still requests agent forwarding via SSH_AUTH_SOCK.
+    const prevAuthSock = process.env.SSH_AUTH_SOCK
+    process.env.SSH_AUTH_SOCK = agentSocketPath
+    try {
+      await expect(
+        pool.exec({
+          sessionId: 'fwd-s3',
+          server: pwServer,
+          allServers: [pwServer],
+          credentials: [pwCred],
+          secrets,
+          command: 'sudo id',
+        }),
+      ).resolves.toMatchObject({ exitCode: 0, stdout: 'pw:sudo id\n' })
+      expect(pwAgentRequests).toBe(1)
+      expect(pwAuthMethods).not.toContain('publickey')
+      expect(pwAuthMethods).toContain('password')
+    } finally {
+      if (prevAuthSock === undefined) delete process.env.SSH_AUTH_SOCK
+      else process.env.SSH_AUTH_SOCK = prevAuthSock
+    }
+
+    // 5. ssh_list_servers exposes agentForward status accurately.
+    const vault: SshVaultSnapshot = {
+      enabled: true,
+      servers: [targetDefaultOff, targetOptIn],
+      credentials: [agentCred],
+      plainTextSecrets: false,
+    }
+    const tools = new SshTools({
+      hostName: () => 'Test Host',
+      vault: () => vault,
+      secrets: () => secrets,
+      sessionMode: () => ({
+        mode: 'ask',
+        tier: 'ask',
+        agentName: 'Claude Code',
+        unattended: false,
+      }),
+      askAccess: () => null,
+      settleAccess: () => {},
+      markLeaseRevokedOnEntry: () => {},
+      askExec: () => null,
+      askRollout: async () => ({ decision: 'stop' }),
+      recordExecDirect: () => 'direct',
+      updateExec: () => {},
+      recordAlert: () => {},
+      audit: () => {},
+      onLeasesChanged: () => {},
+      onForwardsChanged: () => {},
+    })
+    const listed = await tools.call(SSH_LIST_SERVERS, {}, { sessionId: 'fwd-list' } as never)
+    const structured = listed.structuredContent as {
+      servers: Array<{ alias: string; agentForward: boolean }>
+    }
+    expect(structured.servers.find((s) => s.alias === 'target-off')?.agentForward).toBe(false)
+    expect(structured.servers.find((s) => s.alias === 'target-on')?.agentForward).toBe(true)
+    expect((listed.content[0] as { text: string }).text).toContain('agentForward=on')
   }, 20_000)
 })

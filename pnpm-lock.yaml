@@ -32,6 +32,9 @@ patchedDependencies:
   react-resizable-panels@4.14.7:
     hash: a9da5a210d9876d2244044840ee3c269a9825707ca0fa7fdbc54d2ffbff57c7d
     path: patches/react-resizable-panels@4.14.7.patch
+  ssh2@1.17.0:
+    hash: c872592253056d74bbd57fb81fae37fc7164a1535f39270eeb8d7a9501f7038c
+    path: patches/ssh2@1.17.0.patch
   streamdown@2.8.3:
     hash: 053f6b0ff046ab5a2797a41011720c3c51044270334d300f25b1147c549db7f1
     path: patches/streamdown@2.8.3.patch
@@ -376,7 +379,7 @@ importers:
         version: 4.6.1
       ssh2:
         specifier: ^1.17.0
-        version: 1.17.0
+        version: 1.17.0(patch_hash=c872592253056d74bbd57fb81fae37fc7164a1535f39270eeb8d7a9501f7038c)
       streamdown:
         specifier: 2.8.3
         version: 2.8.3(patch_hash=053f6b0ff046ab5a2797a41011720c3c51044270334d300f25b1147c549db7f1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -13618,7 +13621,7 @@ snapshots:
   sprintf-js@1.1.3:
     optional: true
 
-  ssh2@1.17.0:
+  ssh2@1.17.0(patch_hash=c872592253056d74bbd57fb81fae37fc7164a1535f39270eeb8d7a9501f7038c):
     dependencies:
       asn1: 0.2.6
       bcrypt-pbkdf: 1.0.2

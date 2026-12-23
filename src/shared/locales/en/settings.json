@@ -5272,7 +5272,8 @@
       "readyChecked": "Ready · checked {{when}}"
     },
     "badges": {
-      "production": "Production"
+      "production": "Production",
+      "agentForward": "Agent"
     },
     "row": {
       "via": "via {{jump}}",
@@ -5520,7 +5521,7 @@
     },
     "more": {
       "title": "More options",
-      "summary": "Jump host, group, production",
+      "summary": "Jump host, group, production, agent forwarding",
       "jump": "Jump host",
       "direct": "Direct",
       "jumpHint": "Through another server on this list, up to {{count}} hops.",
@@ -5529,7 +5530,9 @@
       "newGroup": "New group…",
       "newGroupPlaceholder": "Group name",
       "production": "Production",
-      "productionHint": "Agents ask you before every command, read-only ones too."
+      "productionHint": "Agents ask you before every command, read-only ones too.",
+      "agentForward": "Forward SSH agent",
+      "agentForwardHint": "Exposes your local SSH agent (SSH_AUTH_SOCK) to commands on this server, such as sudo or git. Only turn on for servers you trust."
     },
     "editDialog": {
       "title": "Edit {{name}}",

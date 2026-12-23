@@ -248,6 +248,11 @@ function SshExecApprovalCard({
                         PROD
                       </span>
                     )}
+                    {target.agentForward && (
+                      <span className="font-sans text-[calc(10px*var(--ui-scale))] font-semibold text-(--warning)">
+                        {t('ssh.agentForwardBadge')}
+                      </span>
+                    )}
                   </span>
                 ))}
               </div>
