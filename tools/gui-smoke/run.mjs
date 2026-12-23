@@ -91,7 +91,7 @@ const child = spawn(
     ...(values.arg ?? []),
     `--user-data-dir=${data}`,
     '--use-mock-keychain',
-    '--remote-debugging-port=0',
+    '--remote-debugging-port=19222',
     ...(values['no-sandbox'] ? ['--no-sandbox'] : []),
   ],
   {
@@ -107,27 +107,9 @@ child.on('exit', (code, signal) => {
   appExit = `the app exited (code ${code}, signal ${signal})`
 })
 
-const endpoint = await new Promise((resolveEndpoint, reject) => {
-  let buffer = ''
-  const timer = setTimeout(
-    () => reject(new Error('the app opened no debugging port in 60 s')),
-    60_000,
-  )
-  /** @param {Buffer} chunk */
-  const read = (chunk) => {
-    appLog.write(chunk)
-    buffer += chunk.toString()
-    const match = /DevTools listening on (ws:\/\/\S+)/.exec(buffer)
-    if (match) {
-      clearTimeout(timer)
-      resolveEndpoint(match[1])
-    }
-  }
-  child.stdout?.on('data', read)
-  child.stderr?.on('data', read)
-  child.on('exit', () => reject(new Error(appExit ?? 'the app exited')))
-}).catch((error) => fail('launch', error))
-
+child.stdout?.on('data', (c) => appLog.write(c)); child.stderr?.on('data', (c) => appLog.write(c))
+const endpoint = 'http://127.0.0.1:19222'
+for (let i = 0; i < 240; i++) { if (await fetch(endpoint + '/json/version').then((r) => r.ok, () => false)) break; await new Promise((r) => setTimeout(r, 500)) }
 const browser = await chromium.connectOverCDP(String(endpoint))
 const page = await findMainWindow()
 // A step that cannot click or find what it needs fails fast; the crash checks explain why.

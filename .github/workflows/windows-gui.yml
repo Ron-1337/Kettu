@@ -19,9 +19,6 @@ jobs:
       - run: pnpm build:only
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-      - name: Press the window's close button
-        shell: bash
-        run: node tools/upgrade-check/close.mjs "$(cygpath -w "$PWD/node_modules/electron/dist/electron.exe")" "$(cygpath -w "$PWD")"
       - name: Click every page
         if: always()
         shell: bash
